@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Media } from '../shared/types.js';
-import { buildSeries, catalog } from '../server/catalog.js';
+import { buildSeries, catalog, findNextEpisode } from '../server/catalog.js';
 
 const episode=(season:number,number:number,extra:Partial<Media>={}):Media=>({id:`s${season}e${number}`,libraryId:'tv',title:`Episode ${number}`,sortTitle:`Episode ${number}`,series:'Silicon Valley',season,episode:number,duration:1800,size:100,bitrate:100,container:'mkv',streams:[],addedAt:0,available:true,position:0,completed:false,favorite:false,...extra});
 
@@ -69,4 +69,44 @@ test('missing season metadata stays explicitly unclassified instead of inventing
 test('series summaries expose show synopsis and artwork revision, not an episode plot as the series story',()=>{
   const series=buildSeries([episode(1,1,{overview:'Episode plot',seriesOverview:'A show about a startup.',seriesYear:2014,genres:['Comedy'],artworkVersion:'poster-revision',metadataSources:[{name:'TVmaze',url:'https://www.tvmaze.com/shows/123'}]})])[0];
   assert.equal(series.overview,'A show about a startup.');assert.equal(series.year,2014);assert.deepEqual(series.genres,['Comedy']);assert.equal(series.artworkVersion,'poster-revision');assert.equal(series.seasons[0].imageMediaId,'s1e1');assert.equal(series.metadataSources?.length,1);
+});
+
+test('catalog supports sorting by recent/year, filtering by genre/unwatched/quality, and genre search',()=>{
+  const uhdStream=[{index:0,codec:'hevc',type:'video' as const,width:3840,height:2160,bitDepth:10,hdr:'hdr10'}];
+  const hdStream=[{index:0,codec:'h264',type:'video' as const,width:1920,height:1080,bitDepth:8}];
+  const filmOld=episode(1,1,{id:'film-old',series:undefined,title:'Alpha Classic',sortTitle:'Alpha Classic',year:1999,addedAt:100,genres:['Sci-Fi','Drama'],streams:hdStream,completed:true});
+  const filmNew=episode(1,1,{id:'film-new',series:undefined,title:'Zeta Odyssey',sortTitle:'Zeta Odyssey',year:2024,addedAt:500,genres:['Sci-Fi'],streams:uhdStream,completed:false});
+  const showEp=episode(1,1,{id:'ep-1',series:'Bear Kitchen',title:'Pilot',sortTitle:'Pilot',seriesYear:2022,addedAt:300,genres:['Drama'],streams:hdStream,completed:false});
+  const items=[filmOld,filmNew,showEp];
+
+  const recent=catalog(items,{sort:'recent',limit:20,offset:0});
+  assert.deepEqual(recent.items.map(i=>i.kind==='media'?i.media.id:i.series.title),['film-new','Bear Kitchen','film-old']);
+  assert.deepEqual(recent.genres,['Drama','Sci-Fi']);
+
+  const byYear=catalog(items,{sort:'year',limit:20,offset:0});
+  assert.deepEqual(byYear.items.map(i=>i.kind==='media'?i.media.id:i.series.title),['film-new','Bear Kitchen','film-old']);
+
+  const onlyDrama=catalog(items,{genre:'drama',limit:20,offset:0});
+  assert.equal(onlyDrama.total,2);
+
+  const unwatched=catalog(items,{unwatched:true,limit:20,offset:0});
+  assert.equal(unwatched.total,2);
+  assert.ok(!unwatched.items.some(i=>i.id==='film-old'));
+
+  const only4k=catalog(items,{quality:'4k',limit:20,offset:0});
+  assert.deepEqual(only4k.items.map(i=>i.id),['film-new']);
+
+  const onlyHdr=catalog(items,{quality:'hdr',limit:20,offset:0});
+  assert.deepEqual(onlyHdr.items.map(i=>i.id),['film-new']);
+
+  const genreQuery=catalog(items,{q:'sci-fi',limit:20,offset:0});
+  assert.equal(genreQuery.total,2);
+});
+
+test('findNextEpisode advances across episodes and seasons and returns null at the finale or for films',()=>{
+  const items=[episode(1,1),episode(1,2),episode(2,1),episode(1,1,{id:'movie',series:undefined,title:'Standalone'})];
+  assert.equal(findNextEpisode(items,'s1e1')?.id,'s1e2');
+  assert.equal(findNextEpisode(items,'s1e2')?.id,'s2e1');
+  assert.equal(findNextEpisode(items,'s2e1'),null);
+  assert.equal(findNextEpisode(items,'movie'),null);
 });

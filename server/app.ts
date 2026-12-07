@@ -18,7 +18,7 @@ import { negotiate, parseRange, capabilitySchema } from './playback.js';
 import { Conversions } from './conversions.js';
 import { shiftWebVtt } from './subtitles.js';
 import { SubtitleLibrary } from './subtitleLibrary.js';
-import { buildSeries, catalog } from './catalog.js';
+import { buildSeries, catalog, findNextEpisode } from './catalog.js';
 import { MetadataEnricher } from './metadata.js';
 import { ArtworkStore, fileImageType } from './artwork.js';
 
@@ -77,19 +77,42 @@ export async function createApp(options: Partial<typeof config> = {}) {
   app.post('/api/scan',{preHandler:admin},async(_req,reply)=>{reply.code(202);return{started:scanner.start(),...scanner.status};});
   app.get('/api/scan',{preHandler:admin},async()=>scanner.status);
   app.get('/api/catalog',{preHandler:authenticate},async req=>{
-    const q=z.object({library:z.string().optional(),q:z.string().max(200).optional(),view:z.enum(['all','continue','favorites','movies','shows']).default('all'),limit:z.coerce.number().int().min(1).max(1000).default(250),offset:z.coerce.number().int().min(0).default(0)}).parse(req.query);
+    const q=z.object({library:z.string().optional(),q:z.string().max(200).optional(),view:z.enum(['all','continue','favorites','movies','shows']).default('all'),sort:z.enum(['title','recent','year']).default('title'),genre:z.string().max(80).optional(),unwatched:z.enum(['true','false','1','0']).optional(),quality:z.enum(['4k','hdr']).optional(),limit:z.coerce.number().int().min(1).max(1000).default(250),offset:z.coerce.number().int().min(0).default(0)}).parse(req.query);
     const clauses=['m.available=1'],params:(string|number)[]=[req.user.id];
     if(q.library){clauses.push('m.library_id=?');params.push(q.library);}
     if(q.view==='shows')clauses.push("(m.library_id IN (SELECT id FROM libraries WHERE kind='shows') OR length(trim(COALESCE(json_extract(m.metadata,'$.series'),'')))>0)");
     if(q.view==='movies')clauses.push("m.library_id IN (SELECT id FROM libraries WHERE kind IN ('movies','mixed')) AND length(trim(COALESCE(json_extract(m.metadata,'$.series'),'')))=0");
     const rows=db.prepare(mediaSelect+' WHERE '+clauses.join(' AND ')).all(...params) as unknown as MediaRow[];
-    return catalog(rows.map(publicMedia),q);
+    return catalog(rows.map(publicMedia),{...q,unwatched:q.unwatched==='true'||q.unwatched==='1'});
   });
   app.get('/api/series/:id',{preHandler:authenticate},async(req,reply)=>{
     const {id}=mediaParam.parse(req.params);
     const rows=db.prepare(mediaSelect+' WHERE m.available=1').all(req.user.id) as unknown as MediaRow[];
     const series=buildSeries(rows.map(publicMedia)).find(s=>s.id===id);
     return series||reply.code(404).send({error:'Series not found.'});
+  });
+  app.put('/api/series/:id/progress',{preHandler:authenticate},async(req,reply)=>{
+    const {id}=mediaParam.parse(req.params);
+    const body=z.object({completed:z.boolean(),season:z.number().int().min(0).nullable().optional()}).parse(req.body);
+    const rows=db.prepare(mediaSelect+' WHERE m.available=1').all(req.user.id) as unknown as MediaRow[];
+    const series=buildSeries(rows.map(publicMedia)).find(s=>s.id===id);
+    if(!series)return reply.code(404).send({error:'Series not found.'});
+    const targets=body.season===undefined?series.seasons.flatMap(s=>s.episodes):(series.seasons.find(s=>s.number===body.season)?.episodes||[]);
+    const now=Date.now();
+    const read=db.prepare('SELECT favorite FROM progress WHERE user_id=? AND media_id=?');
+    const upsert=db.prepare('INSERT INTO progress VALUES(?,?,?,?,?,?) ON CONFLICT(user_id,media_id) DO UPDATE SET position=excluded.position,completed=excluded.completed,updated_at=excluded.updated_at');
+    for(const ep of targets){
+      const old=read.get(req.user.id,ep.id) as {favorite:number}|undefined;
+      upsert.run(req.user.id,ep.id,body.completed?ep.duration:0,Number(body.completed),old?.favorite??0,now);
+    }
+    return {ok:true,updated:targets.length};
+  });
+  app.get('/api/media/:id/next',{preHandler:authenticate},async(req,reply)=>{
+    const {id}=mediaParam.parse(req.params);
+    const row=getRow(id);
+    if(!row)return reply.code(404).send({error:'Media not found.'});
+    const rows=db.prepare(mediaSelect+' WHERE m.available=1 AND m.library_id=?').all(req.user.id,row.library_id) as unknown as MediaRow[];
+    return {next:findNextEpisode(rows.map(publicMedia),id)};
   });
   app.get('/api/media',{preHandler:authenticate},async req=>{
     const q=z.object({library:z.string().optional(),q:z.string().max(200).optional(),view:z.enum(['all','continue','favorites','movies','shows']).default('all'),limit:z.coerce.number().int().min(1).max(1000).default(250),offset:z.coerce.number().int().min(0).default(0)}).parse(req.query);

@@ -15,8 +15,12 @@ export type Media = {
 export type SeriesSummary = {
   id:string; libraryId:string; title:string; imageMediaId:string; year?:number;
   seasonCount:number; episodeCount:number; completedEpisodes:number;
+  addedAt?:number; maxHeight?:number; hdr?:string;
   overview?:string; genres?:string[]; metadataSources?:{name:string;url:string}[]; artworkVersion?:string;
 };
+export type CatalogSort = 'title' | 'recent' | 'year';
+export type CatalogQuality = '4k' | 'hdr';
+export type CatalogResponse = { items:CatalogItem[]; total:number; genres?:string[] };
 export type SeriesSeason = { number:number|null; title:string; episodes:Media[]; imageMediaId?:string };
 export type SeriesDetail = SeriesSummary & { seasons:SeriesSeason[]; firstEpisode:Media; continueEpisode:Media|null };
 export type CatalogItem = { kind:'media'; id:string; media:Media } | { kind:'series'; id:string; series:SeriesSummary };
