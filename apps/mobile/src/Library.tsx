@@ -248,7 +248,7 @@ export function LibraryScreen({
             return (
               <FocusCard
                 style={{ width: contentWidth / columns - 8, margin: 4 }}
-                label={title + (series ? ` · ${series.seasonCount} seasons · ${series.episodeCount} episodes` : media!.position > 0 ? ' · Continue watching' : '')}
+                label={title + (series ? ` · ${series.seasonCount} ${series.seasonCount === 1 ? 'season' : 'seasons'} · ${series.episodeCount} ${series.episodeCount === 1 ? 'episode' : 'episodes'}` : media!.position > 0 ? ' · Continue watching' : '')}
                 onPress={() => (series ? onSeries(series) : onSelect(media!))}
               >
                 <View>
@@ -277,7 +277,7 @@ export function LibraryScreen({
                   </Text>
                   <Text variant="bodySmall" style={{ color: theme.colors.onSurfaceVariant }}>
                     {series
-                      ? `${series.seasonCount} seasons · ${series.episodeCount} ep`
+                      ? `${series.seasonCount} ${series.seasonCount === 1 ? 'season' : 'seasons'} · ${series.episodeCount} ep`
                       : `${media!.episode !== undefined ? `S${media!.season ?? '?'} · E${media!.episode}` : media!.year || 'Film'} · ${duration(media!.duration)}`}
                   </Text>
                 </View>

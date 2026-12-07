@@ -186,7 +186,7 @@ export function SeriesScreen({
               style={{ width: 68, aspectRatio: 2 / 3, borderRadius: 14, backgroundColor: theme.colors.surfaceVariant }}
             />
           )}
-          <View style={{ flex: 1, gap: 4 }}>
+          <View style={{ flex: 1, minWidth: 165, gap: 4 }}>
             <Text variant="titleLarge" style={{ fontWeight: '800' }}>
               {current.title}
             </Text>

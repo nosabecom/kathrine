@@ -309,7 +309,7 @@ export function TVLibrary({ session, view, revision, onSelect, onSeries, initial
                 </Text>
                 <Text numberOfLines={1} style={styles.meta}>
                   {series
-                    ? `${series.seasonCount} seasons · ${series.episodeCount} ep`
+                    ? `${series.seasonCount} ${series.seasonCount === 1 ? 'season' : 'seasons'} · ${series.episodeCount} ep`
                     : [media!.year, duration(media!.duration)].filter(Boolean).join(' · ')}
                 </Text>
               </View>
