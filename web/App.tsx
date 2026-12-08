@@ -1,105 +1,1607 @@
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
-import { ArrowDownToLine, ArrowLeft, ArrowRight, Check, ChevronRight, Clock3, Film, Heart, Home, LibraryBig, LogOut, Monitor, Play, Plus, Radio, RefreshCw, Search, Settings2, ShieldCheck, SlidersHorizontal, Tv, Wifi, X } from 'lucide-react';
-import type HlsType from 'hls.js';
-import type { CatalogItem, Library, Media, PlaybackPlan, SeriesDetail, SeriesSummary, SubtitleFile, SubtitleInventory, User } from '../shared/types';
-import { api, post, progress, browserCapabilities } from './api';
-import { SubtitleSettings } from './SubtitleSettings';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import {
+  ArrowDownToLine,
+  ArrowLeft,
+  ArrowRight,
+  Check,
+  CheckCheck,
+  ChevronRight,
+  Clock3,
+  Download,
+  Film,
+  Heart,
+  Home,
+  Info,
+  LibraryBig,
+  LogOut,
+  Monitor,
+  Play,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  Settings2,
+  ShieldCheck,
+  Sparkles,
+  Tv,
+  Wifi,
+  X,
+} from 'lucide-react';
+import type {
+  CatalogItem,
+  CatalogQuality,
+  CatalogResponse,
+  CatalogSort,
+  Library,
+  Media,
+  SeriesDetail,
+  SeriesSummary,
+  User,
+} from '../shared/types';
+import { api, post, progress } from './api';
+import { Player } from './Player';
+import { Settings, type ServerStatus } from './Settings';
 
-const duration=(n:number)=>`${Math.floor(n/3600)?Math.floor(n/3600)+'h ':''}${Math.floor(n%3600/60)}m`;
-const imageUrl=(id:string,kind='poster',version?:string)=>`/api/media/${id}/image?kind=${kind}${version?'&v='+encodeURIComponent(version):''}`;
-const size=(n:number)=>`${(n/1024**3).toFixed(1)} GB`;
-function quality(m:Media){const v=m.streams.find(s=>s.type==='video');return (v?.height||0)>=4000?'8K':(v?.height||0)>=2000?'4K':(v?.height||0)>=1000?'1080p':`${v?.height||'—'}p`;}
-function episode(m:Media){return m.episode!==undefined?`S${String(m.season).padStart(2,'0')} · E${String(m.episode).padStart(2,'0')}`:m.year||'Film';}
-function Notice({children}:{children:ReactNode}){return <div className="notice" role="alert">{children}</div>;}
-function Mark(){return <div className="wordmark"><img src="/mark.svg" alt=""/>kathrine<span>PERSONAL CINEMA</span></div>;}
+const duration = (n: number) => `${Math.floor(n / 3600) ? Math.floor(n / 3600) + 'h ' : ''}${Math.max(1, Math.floor((n % 3600) / 60))}m`;
+const imageUrl = (id: string, kind = 'poster', version?: string) =>
+  `/api/media/${id}/image?kind=${kind}${version ? '&v=' + encodeURIComponent(version) : ''}`;
+const fileSize = (n: number) => `${(n / 1024 ** 3).toFixed(1)} GB`;
 
-function Login({setup,onLogin}:{setup:boolean;onLogin:(u:User)=>void}) {
-  const [error,setError]=useState(''),[busy,setBusy]=useState(false);
-  async function submit(e:FormEvent<HTMLFormElement>){e.preventDefault();const form=new FormData(e.currentTarget);setBusy(true);setError('');try{const result=await post(setup?'/api/auth/setup':'/api/auth/login',Object.fromEntries(form));onLogin(result.user);}catch(e){setError((e as Error).message);}finally{setBusy(false);}}
-  return <main className="login"><div className="login-art"><div className="orbit one"/><div className="orbit two"/><div className="orbit three"/><Mark/><div className="login-copy"><span className="eyebrow">A SPACE FOR YOUR STORIES</span><h1>Your cinema.<br/>On your terms.</h1><p>From the first frame to the final credits.<br/>Your collection, in its original quality.</p><span className="micro">AT HOME. EVERYWHERE.</span></div></div><div className="login-form"><span className="eyebrow">{setup?'MAKE YOURSELF AT HOME':'THE BEST SEAT IS YOURS'}</span><h2>{setup?'Welcome to Kathrine.':'Welcome back.'}</h2><p>{setup?'Create the owner account for your media server.':'Sign in to your personal cinema.'}</p><form onSubmit={submit}>{setup&&<label>Server setup code<input name="code" required autoComplete="off"/><small>Read the private bootstrap-code file in your server’s data folder.</small></label>}<label>Username<input name="username" autoComplete="username" required maxLength={64}/></label><label>Password<input name="password" type="password" autoComplete={setup?'new-password':'current-password'} minLength={setup?12:1} required/></label>{setup&&<small>Use at least 12 characters.</small>}{error&&<Notice>{error}</Notice>}<button className="primary" disabled={busy}>{busy?'Connecting…':setup?'Create your cinema':'Sign in'}<ArrowRight size={18}/></button></form><div className="private-note"><ShieldCheck size={16}/> Your library. Your server. Your control.</div></div></main>;
+function qualityLabel(m: Media): string {
+  const v = m.streams.find(s => s.type === 'video');
+  return (v?.height || 0) >= 4000 ? '8K' : (v?.height || 0) >= 2000 ? '4K' : (v?.height || 0) >= 1000 ? '1080p' : `${v?.height || '—'}p`;
 }
 
-type Status={hostname:string;cpu:string;cores:number;load:number;memory:{total:number;free:number};mediaCount:number;videoTranscodeEnabled:boolean;scan:{running:boolean;scanned:number;added:number;errors:string[]};conversions:{id:string;mode:string;done:boolean;error:boolean}[]};
-export function App(){
-  const [user,setUser]=useState<User|null>(null),[setup,setSetup]=useState(false),[ready,setReady]=useState(false),[fatal,setFatal]=useState('');
-  const [page,setPage]=useState('home'),[query,setQuery]=useState(''),[libraries,setLibraries]=useState<Library[]>([]),[items,setItems]=useState<CatalogItem[]>([]),[total,setTotal]=useState(0),[status,setStatus]=useState<Status|null>(null),[error,setError]=useState(''),[loading,setLoading]=useState(false),[selected,setSelected]=useState<Media|null>(null),[playing,setPlaying]=useState<Media|null>(null),[series,setSeries]=useState<SeriesSummary|null>(null),[revision,setRevision]=useState(0);
-  useEffect(()=>{(async()=>{try{const info=await api('/api/auth/status');setSetup(info.setupRequired);if(!info.setupRequired)try{setUser((await api('/api/auth/me')).user);}catch{/*Sign-in screen.*/}}catch(e){setFatal((e as Error).message);}finally{setReady(true);}})();},[]);
-  useEffect(()=>{if(!user)return;let active=true;async function refresh(){try{const [s,l]=await Promise.all([api<Status>('/api/status'),api<Library[]>('/api/libraries')]);if(active){setStatus(s);setLibraries(l);}}catch(e){if(active)setError((e as Error).message);}}void refresh();const timer=setInterval(refresh,10_000);return()=>{active=false;clearInterval(timer);};},[user,revision]);
-  useEffect(()=>{if(!user||page==='settings')return;let active=true;const timeout=setTimeout(async()=>{setLoading(true);setError('');try{const params=new URLSearchParams({q:query,view:['movies','shows','favorites','continue'].includes(page)?page:'all'});if(page.startsWith('library:'))params.set('library',page.slice(8));const data=await api<{items:CatalogItem[];total:number}>('/api/catalog?'+params);if(active){setItems(data.items);setTotal(data.total);}}catch(e){if(active)setError((e as Error).message);}finally{if(active)setLoading(false);}},200);return()=>{active=false;clearTimeout(timeout);};},[user,page,query,revision]);
-  useEffect(()=>{const back=(event:KeyboardEvent)=>{if(event.key!=='Escape'||playing)return;if(selected)setSelected(null);else if(series)setSeries(null);};document.addEventListener('keydown',back);return()=>document.removeEventListener('keydown',back);},[playing,selected,series]);
-  if(!ready)return <div className="center"><Mark/><p>Opening your cinema…</p></div>;
-  if(fatal)return <div className="center"><Mark/><Notice>{fatal}</Notice><button onClick={()=>location.reload()}>Reconnect</button></div>;
-  if(!user)return <Login setup={setup} onLogin={u=>{setUser(u);setSetup(false);}}/>;
-  const hero=items[0];
-  const selectItem=(item:CatalogItem)=>item.kind==='series'?setSeries(item.series):setSelected(item.media);
-  const title:Record<string,string>={home:'Your collection',movies:'Movies',shows:'TV shows',favorites:'Your favorites',continue:'Continue watching'};
-  const pageTitle=title[page]||libraries.find(l=>'library:'+l.id===page)?.name||'Your collection';
-  const go=(p:string)=>{setPage(p);setQuery('');setSelected(null);setSeries(null);};
-  async function favorite(m:Media){try{await progress(m.id,{favorite:!m.favorite});setSelected({...m,favorite:!m.favorite});setRevision(v=>v+1);}catch(e){setError((e as Error).message);}}
-  return <div className="app"><aside className="sidebar"><Mark/><span className="nav-caption">YOUR SPACE</span><nav>{[['home',Home,'Discover'],['movies',Film,'Movies'],['shows',Tv,'TV shows'],['continue',Clock3,'Continue watching'],['favorites',Heart,'Favorites']].map(([id,Icon,label])=>{const I=Icon as typeof Home;return <button key={String(id)} className={page===id?'active':''} onClick={()=>go(String(id))}><I size={19}/>{String(label)}{page===id&&<span className="active-dot"/>}</button>;})}</nav><div className="nav-divider"/><div className="nav-caption caption-row">LIBRARIES<LibraryBig size={13}/></div><nav>{libraries.map(l=><button key={l.id} className={page==='library:'+l.id?'active':''} onClick={()=>go('library:'+l.id)}>{l.kind==='shows'?<Tv size={18}/>:<Film size={18}/>}<span>{l.name}</span><small>{l.count}</small></button>)}</nav><div className="sidebar-bottom"><div className="server-mini"><span className="live-dot"/><div><strong>{status?.hostname||'Connecting'}</strong><small>{status?'Server connected':'Checking server'}</small></div><Wifi size={16}/></div><button className={page==='settings'?'active':''} onClick={()=>go('settings')}><Settings2 size={18}/> Settings & devices</button><button onClick={async()=>{await post('/api/auth/logout');setUser(null);}}><LogOut size={18}/> Sign out</button></div></aside>
-  <div className="main-wrap"><header className="topbar"><div className="breadcrumbs">Your cinema <ChevronRight size={13}/><strong>{page==='settings'?'Settings':pageTitle}</strong></div><div className="top-actions"><label className="search"><Search size={17}/><input value={query} onChange={e=>setQuery(e.target.value)} placeholder="Search your collection" aria-label="Search your collection"/><kbd>/</kbd></label><span className="avatar" title={user.username}>{user.username.slice(0,1).toUpperCase()}</span></div></header>
-  <main className="content">{page==='settings'?<Settings user={user} status={status} libraries={libraries} refresh={()=>setRevision(v=>v+1)}/>:<>
-    {page==='home'&&!query&&hero&&<CatalogHero item={hero} onDetails={()=>selectItem(hero)} onPlay={setPlaying}/>}
-    {error&&<Notice>{error}</Notice>}
-    <section className="collection"><div className="section-title"><div><span className="eyebrow">{query?'FIND YOUR NEXT WATCH':'CURATED BY YOU'}</span><h2>{query?`Results for “${query}”`:pageTitle}<span>{total}</span></h2></div><button className="quiet" onClick={()=>setRevision(v=>v+1)} aria-label="Refresh collection"><RefreshCw size={16}/>{loading?'Loading…':'Refresh'}</button></div>
-    {loading&&!items.length?<div className="empty"><RefreshCw className="spin"/><h3>Opening the library…</h3></div>:!items.length?<div className="empty"><LibraryBig size={36}/><h3>{query?'No matching titles':page==='favorites'?'Save a seat for your favorites':page==='continue'?'Your next story starts here':'Your cinema starts here'}</h3><p>{query?'Try a different title or series name.':page==='favorites'?'Open a title and tap the heart to keep it here.':libraries.length?'Your library may still be scanning. Refresh in a moment.':'Add your movie and TV folders in Settings to bring your collection home.'}</p>{user.admin&&!query&&<button onClick={()=>go('settings')}>Manage libraries<ArrowRight size={16}/></button>}</div>:<div className="media-grid">{items.map(item=><CatalogCard key={item.id} item={item} onSelect={()=>selectItem(item)}/>)}</div>}
-    {items.length<total&&items.length>0&&<button className="load-more" onClick={async()=>{const params=new URLSearchParams({q:query,offset:String(items.length),view:['movies','shows','favorites','continue'].includes(page)?page:'all'});if(page.startsWith('library:'))params.set('library',page.slice(8));try{const data=await api<{items:CatalogItem[]}>('/api/catalog?'+params);setItems(v=>[...v,...data.items]);}catch(e){setError((e as Error).message);}}}>Load more titles<ArrowDownToLine size={16}/></button>}</section>
-    <footer className="page-footer"><span>KATHRINE <i/> YOUR PERSONAL CINEMA</span><span><span className="live-dot"/>{status?.mediaCount||0} media files · Original quality, always within reach</span></footer>
-  </>}</main></div>
-  {series&&<SeriesBrowser key={series.id} series={series} revision={revision} obscured={!!selected||!!playing} onClose={()=>setSeries(null)} onSelect={setSelected} onPlay={m=>{setSelected(m);setPlaying(m);}}/>}
-  {selected&&<div className="modal-backdrop" onClick={()=>setSelected(null)}><section className="detail modal" role="dialog" aria-modal="true" aria-label={selected.title} onClick={e=>e.stopPropagation()}><button className="close" aria-label="Close details" onClick={()=>setSelected(null)} autoFocus><X/></button><div className="detail-art"><img src={imageUrl(selected.id,selected.series?'still':'backdrop',selected.artworkVersion)} alt=""/></div><div className="detail-copy"><span className="eyebrow">{selected.series||'FROM YOUR COLLECTION'}</span><h2>{selected.title}</h2><div className="hero-meta"><span>{episode(selected)}</span><span>{duration(selected.duration)}</span><span>{selected.genres?.join(' · ')}</span></div>{selected.overview&&<p>{selected.overview}</p>}<div className="button-row"><button className="primary" onClick={()=>{setPlaying(selected);}}><Play size={17}/>{selected.position&&!selected.completed?`Resume at ${duration(selected.position)}`:'Watch now'}</button><button onClick={()=>setPlaying({...selected,position:0,completed:false})}>Start from beginning</button><button aria-label={selected.favorite?'Remove from favorites':'Add to favorites'} onClick={()=>void favorite(selected)}><Heart size={19} fill={selected.favorite?'currentColor':'none'}/></button><button onClick={async()=>{await progress(selected.id,{completed:!selected.completed,position:selected.completed?0:selected.duration});setSelected({...selected,completed:!selected.completed});setRevision(v=>v+1);}}>{selected.completed?'Mark unwatched':'Mark watched'}</button></div><details className="file-details"><summary>Playback and file details</summary><div className="hero-meta"><span className="quality">{quality(selected)}</span><span>{size(selected.size)}</span></div><div className="track-list">{selected.streams.map(s=><div key={s.index}><span>{s.type}</span><strong>{s.codec.toUpperCase()}{s.profile?' · '+s.profile:''}</strong><small>{s.type==='video'?`${s.width} × ${s.height} · ${s.bitDepth}-bit${s.hdr?' · '+s.hdr.toUpperCase():''}`:s.type==='audio'?`${s.channels} channels · ${s.language||'und'}${s.title?' · '+s.title:''}`:s.language||s.title||'und'}</small></div>)}</div><p className="subtle">Original stream: {(selected.bitrate/1e6).toFixed(1)} Mb/s. Playback support depends on this device and its audio output.</p></details><MetadataAttribution sources={selected.metadataSources}/></div></section></div>}
-  {playing&&<Player media={playing} close={()=>{setPlaying(null);setRevision(v=>v+1);if(selected)void api<Media>('/api/media/'+selected.id).then(setSelected).catch(e=>setError(e.message));}}/>}
-  </div>;
+function seriesQualityLabel(s: SeriesSummary): string | null {
+  if ((s.maxHeight || 0) >= 4000) return '8K';
+  if ((s.maxHeight || 0) >= 2000) return '4K';
+  return null;
 }
 
-function CatalogHero({item,onDetails,onPlay}:{item:CatalogItem;onDetails:()=>void;onPlay:(media:Media)=>void}) {
-  const series=item.kind==='series'?item.series:null,media=item.kind==='media'?item.media:null;
-  return <section className="hero"><img className="hero-image" src={imageUrl(series?.imageMediaId||media!.id,'backdrop',series?.artworkVersion||media?.artworkVersion)} alt=""/><div className="hero-shade"/><div className="hero-top"><span className="pill"><span className="live-dot"/>FROM YOUR LIBRARY</span><span className="hero-number">01 / YOUR CINEMA</span></div><div className="hero-copy"><span className="eyebrow">{series?'YOUR NEXT SERIES':'SOMETHING WORTH WATCHING'}</span><h1>{series?.title||media!.title}</h1><div className="hero-meta">{series?<><span className="quality">TV SERIES</span><span>{series.seasonCount} seasons</span><i/><span>{series.episodeCount} episodes</span></>:<><span>{episode(media!)}</span><i/><span>{duration(media!.duration)}</span><i/><span>{media!.genres?.slice(0,3).join(' · ')}</span></>}</div><p>{series?series.overview||'Every season, in order. Pick up where you left off or start with the first episode.':media!.overview||'From your collection.'}</p><div className="button-row"><button className="primary" onClick={()=>series?onDetails():onPlay(media!)}><Play size={17}/>{series?'Browse seasons':media!.position&&!media!.completed?'Resume watching':'Watch now'}</button>{!series&&<button className="glass" onClick={onDetails}>View details<ArrowRight size={17}/></button>}</div></div><div className="hero-footer"><span><Monitor size={14}/>ORIGINAL QUALITY AVAILABLE</span><span>THE WAY IT WAS MEANT TO BE SEEN</span></div></section>;
-}
-function CatalogCard({item,onSelect}:{item:CatalogItem;onSelect:()=>void}) {
-  const series=item.kind==='series'?item.series:null,media=item.kind==='media'?item.media:null,title=series?.title||media!.title;
-  return <button className="media-card" onClick={onSelect}><div className="poster"><img loading="lazy" src={imageUrl(series?.imageMediaId||media!.id,series||!media?.series?'poster':'still',series?.artworkVersion||media?.artworkVersion)} alt="" onError={e=>{e.currentTarget.style.display='none';}}/><div className="poster-fallback">{series?<Tv size={32}/>:<Film size={32}/>}<span>{title}</span></div><span className="poster-quality">{series?'TV SERIES':media!.series?'EPISODE':'FILM'}</span>{(series?series.completedEpisodes===series.episodeCount:media!.completed)&&<span className="watched"><Check size={13}/></span>}<div className="poster-hover"><span>{series?<LibraryBig size={23}/>:<Play size={23}/>}</span></div>{media&&media.position>0&&!media.completed&&<div className="progress"><div style={{width:Math.min(100,media.position/media.duration*100)+'%'}}/></div>}</div><h3>{title}</h3><div className="card-meta">{series?<><span>{series.seasonCount} seasons</span><span>{series.episodeCount} episodes</span></>:<><span>{episode(media!)}</span><span>{duration(media!.duration)}</span></>}</div></button>;
-}
-function SeriesBrowser({series,revision,obscured,onClose,onSelect,onPlay}:{series:SeriesSummary;revision:number;obscured:boolean;onClose:()=>void;onSelect:(media:Media)=>void;onPlay:(media:Media)=>void}) {
-  const [detail,setDetail]=useState<SeriesDetail|null>(null),[season,setSeason]=useState(''),[error,setError]=useState('');
-  useEffect(()=>{let active=true;void api<SeriesDetail>('/api/series/'+series.id).then(value=>{if(active){setDetail(value);setError('');}}).catch(e=>{if(active)setError(e.message);});return()=>{active=false;};},[series.id,revision]);
-  const current=detail?.seasons.find(s=>String(s.number)===season)||detail?.seasons[0],next=detail?.continueEpisode;
-  return <div className="modal-backdrop" onClick={onClose} aria-hidden={obscured||undefined}><section className="series-browser modal" role="dialog" aria-modal={!obscured} aria-label={series.title} onClick={e=>e.stopPropagation()}><button className="close" aria-label="Close series" onClick={onClose} autoFocus><X/></button><div className="series-banner"><img src={imageUrl(series.imageMediaId,'backdrop',series.artworkVersion)} alt=""/></div><span className="eyebrow">TV SERIES{series.year?' · '+series.year:''}</span><h2>{series.title}</h2>{error?<Notice>{error}</Notice>:!detail?<p>Loading seasons…</p>:<>{detail.overview&&<p className="series-overview">{detail.overview}</p>}{!!detail.genres?.length&&<p className="series-genres">{detail.genres.join(' · ')}</p>}<p>{detail.seasonCount} seasons · {detail.episodeCount} episodes · {detail.completedEpisodes} watched</p><div className="button-row">{next&&<button className="primary" onClick={()=>onPlay(next)}><Play size={17}/>{next.position>0?'Resume':'Continue'} · S{next.season??'?'} E{next.episode??'?'}{next.position>0?' · '+duration(next.position):''}</button>}<button onClick={()=>onPlay({...detail.firstEpisode,position:0,completed:false})}>Start from beginning</button></div><label className="season-picker">Season<select value={String(current!.number)} onChange={e=>setSeason(e.target.value)}>{detail.seasons.map(s=><option key={String(s.number)} value={String(s.number)}>{s.title}</option>)}</select></label><div className="season-heading"><img src={imageUrl(current!.imageMediaId||current!.episodes[0].id,'season',detail.artworkVersion)} alt=""/><div><h3>{current!.title}</h3><p>{current!.episodes.length} episodes</p></div></div><div className="episode-list">{current!.episodes.map(m=><button className="episode-row" key={m.id} onClick={()=>onSelect(m)}><img src={imageUrl(m.id,'still',m.artworkVersion)} alt="" loading="lazy"/><div><small>EPISODE {m.episode??'—'} · {duration(m.duration)}</small><strong>{m.title}</strong>{m.overview&&<p>{m.overview}</p>}<small>{m.completed?'Watched':m.position>0?'Resume · '+duration(m.position):'Unwatched'}</small></div>{m.completed?<Check size={19}/>:<ChevronRight size={19}/>}</button>)}</div><MetadataAttribution sources={detail.metadataSources}/></>}</section></div>;
+function hdrLabel(m: Media): string | undefined {
+  return m.streams.find(s => s.type === 'video')?.hdr?.toUpperCase();
 }
 
-function MetadataAttribution({sources}:{sources:Media['metadataSources']}){return sources?.length?<p className="metadata-credit">Information from {sources.map((s,i)=><span key={s.url}>{i>0?' · ':''}<a href={s.url} target="_blank" rel="noreferrer">{s.name}{s.name==='TVmaze'?' (CC BY-SA)':''}</a></span>)}</p>:null;}
-
-function Settings({user,status,libraries,refresh}:{user:User;status:Status|null;libraries:Library[];refresh:()=>void}){
-  const [message,setMessage]=useState(''),[error,setError]=useState(''),[network,setNetwork]=useState(''),[busy,setBusy]=useState(false);
-  async function action(work:()=>Promise<unknown>,message:string){setError('');setMessage('');setBusy(true);try{await work();setMessage(message);refresh();}catch(e){setError((e as Error).message);}finally{setBusy(false);}}
-  return <div className="settings"><span className="eyebrow">BEHIND THE SCREEN</span><h1>Make it yours.</h1><p className="settings-intro">Your library, your devices, and the server that brings them together.</p>{error&&<Notice>{error}</Notice>}{message&&<div className="success" role="status"><Check size={17}/>{message}</div>}
-    {user.admin&&<SubtitleSettings/>}
-    <section className="settings-card"><div className="settings-heading"><div><h2><Radio size={20}/>Your server</h2><p>{status?.hostname||'Connecting'} · {status?.cpu}</p></div><span className="pill"><span className="live-dot"/>CONNECTED</span></div><div className="stats"><div><span>IN YOUR COLLECTION</span><strong>{status?.mediaCount||0}<small>media files</small></strong></div><div><span>MEMORY AVAILABLE</span><strong>{((status?.memory.free||0)/1024**3).toFixed(1)}<small>GB</small></strong></div><div><span>CONVERSIONS</span><strong>{status?.conversions.filter(c=>!c.done).length||0}<small>active</small></strong></div></div><p className="subtle">Original playback uses your device’s decoder. {status?.videoTranscodeEnabled?'Optional video conversion is enabled.':'Video conversion is disabled to preserve quality and keep the server responsive.'}</p></section>
-    <section className="settings-card"><div className="settings-heading"><div><h2><LibraryBig size={20}/>Libraries</h2><p>Media stays in its existing folders. Scans run every 30 minutes.</p></div>{user.admin&&<button disabled={busy||status?.scan.running} onClick={()=>void action(()=>post('/api/scan'),'Library scan started.')}><RefreshCw size={15}/>{status?.scan.running?`Scanning · ${status.scan.scanned}`:'Scan now'}</button>}</div>{libraries.map(l=><div className="library-row" key={l.id}><div className="library-icon">{l.kind==='shows'?<Tv size={21}/>:<Film size={21}/>}</div><div><strong>{l.name}</strong>{user.admin&&<code>{l.path}</code>}</div><span>{l.count} media files</span>{user.admin&&<button className="quiet" aria-label={'Remove library '+l.name} onClick={()=>{if(confirm('Remove this library from Kathrine? Your media files stay in place.'))void action(()=>api('/api/libraries/'+l.id,{method:'DELETE'}),'Library removed.');}}><X size={16}/></button>}</div>)}{user.admin&&<form className="inline-form library-form" onSubmit={e=>{e.preventDefault();const f=e.currentTarget,body=Object.fromEntries(new FormData(f));void action(()=>post('/api/libraries',body).then(()=>f.reset()),'Library added. Scanning your files…');}}><label>Name<input name="name" placeholder="Movies" required/></label><label className="grow">Folder on the server<input name="path" placeholder="/home/nosa/jellyfin/movies" required/></label><label>Contains<select name="kind"><option value="movies">Movies</option><option value="shows">TV shows</option><option value="mixed">Mixed</option></select></label><button disabled={busy}><Plus size={17}/>Add library</button></form>}{user.admin&&!!status?.scan.errors.length&&<Notice>{status.scan.errors.slice(0,5).map((e,i)=><p key={i}>{e}</p>)}</Notice>}</section>
-    <section className="settings-card"><div className="settings-heading"><div><h2><Monitor size={20}/>Your devices</h2><p>Bring your cinema to a phone or the big screen.</p></div></div><div className="device-downloads"><a href="/downloads/kathrine-phone.apk"><Monitor size={26}/><div><strong>Android</strong><small>Native playback · Touch controls</small></div><ArrowDownToLine size={20}/></a><a href="/downloads/kathrine-tv.apk"><Tv size={26}/><div><strong>Android TV</strong><small>Native playback · Remote navigation</small></div><ArrowDownToLine size={20}/></a></div><form className="inline-form" onSubmit={e=>{e.preventDefault();const f=e.currentTarget;void action(()=>post('/api/pairing/approve',Object.fromEntries(new FormData(f))).then(()=>f.reset()),'Device paired. It will sign in in a few seconds.');}}><label className="grow">Pair a TV<input name="code" placeholder="Enter the 10-character code from your TV" required maxLength={14}/></label><button disabled={busy}><ShieldCheck size={17}/>Approve device</button></form><p className="subtle">Away from home, connect your device to the same Tailscale network and use your server’s Tailscale address. Remote playback is limited by your home upload speed and the receiving connection.</p></section>
-    <section className="settings-card"><div className="settings-heading"><div><h2><Film size={20}/>Artwork & information</h2><p>New media gets titles, descriptions and artwork automatically.</p></div></div><p>Your local artwork and metadata come first. Missing information and artwork are fetched automatically and cached on your server.</p><p className="metadata-credit"><a href="https://www.tvmaze.com/api" target="_blank" rel="noreferrer">TVmaze · CC BY-SA</a> · <a href="https://www.stremio.com/" target="_blank" rel="noreferrer">Cinemeta</a></p></section>
-    <section className="settings-card"><div className="settings-heading"><div><h2><Wifi size={20}/>Connection check</h2><p>Measure an 8 MB transfer from this server to this device.</p></div><button disabled={busy} onClick={async()=>{setBusy(true);setNetwork('Measuring…');try{const start=performance.now();const response=await fetch('/api/network-test');if(!response.ok)throw new Error('Connection test failed.');const bytes=(await response.arrayBuffer()).byteLength;setNetwork(`${(bytes*8/((performance.now()-start)/1000)/1e6).toFixed(1)} Mb/s measured · allow headroom above your file’s bitrate`);}catch(e){setNetwork((e as Error).message);}finally{setBusy(false);}}}>Test connection<ArrowRight size={15}/></button></div>{network&&<p className="network-result">{network}</p>}</section>
-    {user.admin&&<section className="settings-card"><div className="settings-heading"><div><h2><ShieldCheck size={20}/>Share your cinema</h2><p>Create a viewer account with a separate watch history.</p></div></div><form className="inline-form" onSubmit={e=>{e.preventDefault();const f=e.currentTarget;void action(()=>post('/api/users',Object.fromEntries(new FormData(f))).then(()=>f.reset()),'Viewer account created.');}}><label className="grow">Username<input name="username" required autoComplete="off"/></label><label className="grow">Password<input name="password" type="password" minLength={12} required autoComplete="new-password"/></label><button disabled={busy}><Plus size={17}/>Create viewer</button></form></section>}
-  </div>;
+function episodeMeta(m: Media): string {
+  return m.episode !== undefined ? `S${String(m.season ?? 0).padStart(2, '0')} · E${String(m.episode).padStart(2, '0')}` : String(m.year || 'Film');
 }
 
-type Playback={plan:PlaybackPlan;url:string|null;sessionId?:string;offset:number;resumeAt:number;mimeType:string};
-function Player({media,close}:{media:Media;close:()=>void}){
-  const videoRef=useRef<HTMLVideoElement>(null),sessionRef=useRef<string|undefined>(undefined),positionRef=useRef(media.position);
-  const [playback,setPlayback]=useState<Playback|null>(null),[error,setError]=useState(''),[busy,setBusy]=useState(true),[audioIndex,setAudioIndex]=useState<number|undefined>(undefined),[subtitle,setSubtitle]=useState('off'),[attempt,setAttempt]=useState(0),[compatibility,setCompatibility]=useState(false);
-  const [subtitleFiles,setSubtitleFiles]=useState<SubtitleFile[]>(()=>media.streams.filter(s=>s.type==='subtitle').map(s=>({id:`embedded-${s.index}`,language:s.language||'und',label:[s.title,s.language,`Track ${s.index}`].filter(Boolean).join(' · '),source:'embedded',embeddedIndex:s.index,nativeOnly:!['subrip','ass','ssa','webvtt','mov_text','text'].includes(s.codec),url:`/api/media/${media.id}/subtitles/${s.index}`})));
-  useEffect(()=>{let active=true;void api<SubtitleInventory>(`/api/media/${media.id}/subtitles`).then(data=>{if(active)setSubtitleFiles(data.tracks);}).catch(()=>{});return()=>{active=false;};},[media.id]);
-  const selectedSubtitle=subtitleFiles.find(track=>track.id===subtitle);
-  useEffect(()=>{let active=true;setBusy(true);setError('');setPlayback(null);void(async()=>{try{if(sessionRef.current){await api('/api/playback/'+sessionRef.current,{method:'DELETE'});sessionRef.current=undefined;}const caps=await browserCapabilities(media);const result=await post<Playback>(`/api/media/${media.id}/playback`,{capabilities:caps,allowCompatibility:compatibility,audioIndex,startAt:positionRef.current});if(!active){if(result.sessionId)void api('/api/playback/'+result.sessionId,{method:'DELETE'});return;}sessionRef.current=result.sessionId;setPlayback(result);}catch(e){if(active)setError((e as Error).message);}finally{if(active)setBusy(false);}})();return()=>{active=false;};},[media.id,audioIndex,attempt,compatibility]);
-  useEffect(()=>{const v=videoRef.current;if(!v||!playback?.url)return;let hls:HlsType|undefined;let saved=0,active=true;
-    if(playback.mimeType==='application/x-mpegURL'){void import('hls.js').then(({default:Hls})=>{if(!active)return;if(Hls.isSupported()){hls=new Hls();hls.loadSource(playback.url!);hls.attachMedia(v);hls.on(Hls.Events.ERROR,(_e,data)=>{if(data.fatal)setError('Compatibility playback failed: '+data.details);});}else{v.src=playback.url!;}});}else{v.src=playback.url;}
-    const ready=()=>{if(playback.resumeAt)v.currentTime=playback.resumeAt;void v.play().catch(()=>{});};
-    const save=()=>{positionRef.current=v.currentTime+(playback.offset||0);if(Date.now()-saved>10_000){saved=Date.now();void progress(media.id,{position:positionRef.current}).catch(()=>{});}};
-    const fail=()=>setError(v.error?.message||'This browser could not decode the original stream. Try the Android app or a compatible track.');
-    v.addEventListener('loadedmetadata',ready);v.addEventListener('timeupdate',save);v.addEventListener('error',fail);
-    return()=>{active=false;positionRef.current=v.currentTime+(playback.offset||0);void progress(media.id,{position:positionRef.current}).catch(()=>{});v.removeEventListener('loadedmetadata',ready);v.removeEventListener('timeupdate',save);v.removeEventListener('error',fail);v.pause();hls?.destroy();v.removeAttribute('src');v.load();};
-  },[playback]);
-  useEffect(()=>()=>{if(sessionRef.current)void api('/api/playback/'+sessionRef.current,{method:'DELETE'});},[]);
-  useEffect(()=>{const onKey=(e:KeyboardEvent)=>{if(e.key==='Escape')close();};document.addEventListener('keydown',onKey);return()=>document.removeEventListener('keydown',onKey);},[close]);
-  return <div className="player-backdrop" role="dialog" aria-modal="true" aria-label={'Playing '+media.title}><header className="player-header"><button onClick={close} autoFocus><ArrowLeft size={18}/>Back to library</button><strong>{media.title}</strong><span className="quality">{quality(media)}</span></header><div className="video-stage">{playback?.url?<video ref={videoRef} controls playsInline crossOrigin="use-credentials">{selectedSubtitle&&<track key={`${subtitle}:${playback.offset}`} kind="subtitles" src={selectedSubtitle.url+(selectedSubtitle.url.includes('?')?'&':'?')+'offset='+(playback.offset||0)} label={selectedSubtitle.label} default/>}</video>:<div className="playback-explanation">{busy?<><RefreshCw size={30} className="spin"/><h2>Finding the best playback path…</h2></>:<><Monitor size={35}/><h2>This device needs another playback path.</h2>{playback?.plan.reasons.map((r,i)=><p key={i}>{r}</p>)}{playback?.plan.warnings.map((r,i)=><Notice key={i}>{r}</Notice>)}<p>The Android app can open more original formats. You can also allow a compatible container or audio conversion.</p><button className="primary" onClick={()=>{setCompatibility(true);setAttempt(v=>v+1);}}>Try compatibility playback<ArrowRight size={17}/></button></>}</div>}</div>{error&&<Notice>{error}</Notice>}<div className="player-controls"><div className="playback-info"><span className="live-dot"/><strong>{playback?.plan.mode==='direct'?'Original playback':playback?.plan.mode==='audio'?'Original video · Converted audio':playback?.plan.mode==='remux'?'Original streams · New container':playback?.plan.mode==='transcode'?'Compatibility conversion':'Checking compatibility'}</strong><small>{playback?.plan.videoPreserved?'Video untouched':'Device capability checked before playback'} · {(media.bitrate/1e6).toFixed(1)} Mb/s source</small></div><label>Audio<select value={audioIndex??''} onChange={e=>setAudioIndex(e.target.value===''?undefined:Number(e.target.value))}><option value="">Default track</option>{media.streams.filter(s=>s.type==='audio').map(s=><option value={s.index} key={s.index}>{s.language||'und'} · {s.codec.toUpperCase()} · {s.channels}ch {s.title||''}</option>)}</select></label><label>Subtitles<select value={subtitle} onChange={e=>setSubtitle(e.target.value)}><option value="off">Off</option>{subtitleFiles.filter(track=>!track.nativeOnly).map(track=><option key={track.id} value={track.id}>{track.label}</option>)}</select></label></div>{playback?.url&&playback.plan.warnings.map((w,i)=><Notice key={i}>{w}</Notice>)}{playback?.sessionId&&<p className="subtle">Compatibility segments are prepared in the background. Seeking is available within the prepared window.</p>}</div>;
+function Notice({ children }: { children: ReactNode }) {
+  return (
+    <div className="m3-banner is-error" role="alert">
+      {children}
+    </div>
+  );
+}
+
+function Mark() {
+  return (
+    <div className="m3-wordmark">
+      <img src="/mark.svg" alt="" />
+      <div>
+        <strong>kathrine</strong>
+        <span>PERSONAL CINEMA</span>
+      </div>
+    </div>
+  );
+}
+
+type RouteState =
+  | { kind: 'page'; page: string }
+  | { kind: 'series'; id: string }
+  | { kind: 'title'; id: string };
+
+function parseHash(): RouteState {
+  const raw = (window.location.hash || '#/').replace(/^#\/?/, '');
+  if (!raw || raw === 'home') return { kind: 'page', page: 'home' };
+  if (raw.startsWith('series/')) return { kind: 'series', id: decodeURIComponent(raw.slice(7)) };
+  if (raw.startsWith('title/')) return { kind: 'title', id: decodeURIComponent(raw.slice(6)) };
+  if (raw.startsWith('library/')) return { kind: 'page', page: 'library:' + decodeURIComponent(raw.slice(8)) };
+  if (['movies', 'shows', 'continue', 'favorites', 'settings'].includes(raw)) return { kind: 'page', page: raw };
+  return { kind: 'page', page: 'home' };
+}
+
+function routeToHash(route: RouteState): string {
+  if (route.kind === 'series') return '#/series/' + encodeURIComponent(route.id);
+  if (route.kind === 'title') return '#/title/' + encodeURIComponent(route.id);
+  if (route.page === 'home') return '#/';
+  if (route.page.startsWith('library:')) return '#/library/' + encodeURIComponent(route.page.slice(8));
+  return '#/' + route.page;
+}
+
+function Login({ setup, onLogin }: { setup: boolean; onLogin: (u: User) => void }) {
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  async function submit(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const form = new FormData(e.currentTarget);
+    setBusy(true);
+    setError('');
+    try {
+      const result = await post(setup ? '/api/auth/setup' : '/api/auth/login', Object.fromEntries(form));
+      onLogin(result.user);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <main className="m3-login">
+      <div className="m3-login-canvas">
+        <div className="m3-blob one" />
+        <div className="m3-blob two" />
+        <div className="m3-blob three" />
+        <Mark />
+        <div className="m3-login-hero">
+          <span className="m3-pill-badge accent">
+            <Sparkles size={13} /> ORIGINAL QUALITY STREAMING
+          </span>
+          <h1>
+            Your cinema.
+            <br />
+            Expressively yours.
+          </h1>
+          <p>
+            Every film and series in your collection, streamed directly in its original video and audio quality—at home and everywhere over Tailscale.
+          </p>
+        </div>
+        <div className="m3-login-footnote">
+          <ShieldCheck size={16} />
+          <span>Private server · Zero tracking · Full control</span>
+        </div>
+      </div>
+
+      <div className="m3-login-pane">
+        <div className="m3-login-card">
+          <span className="m3-eyebrow">{setup ? 'FIRST-TIME SETUP' : 'WELCOME BACK'}</span>
+          <h2>{setup ? 'Create your cinema' : 'Sign in to Kathrine'}</h2>
+          <p className="m3-muted">
+            {setup ? 'Use the private bootstrap code from your server data folder to create the owner account.' : 'Pick up right where you left off.'}
+          </p>
+
+          <form onSubmit={submit} className="m3-auth-form">
+            {setup && (
+              <label className="m3-field">
+                <span>Server setup code</span>
+                <input name="code" required autoComplete="off" placeholder="From .data/bootstrap-code" />
+              </label>
+            )}
+            <label className="m3-field">
+              <span>Username</span>
+              <input name="username" autoComplete="username" required maxLength={64} placeholder="Your username" />
+            </label>
+            <label className="m3-field">
+              <span>Password</span>
+              <input
+                name="password"
+                type="password"
+                autoComplete={setup ? 'new-password' : 'current-password'}
+                minLength={setup ? 12 : 1}
+                required
+                placeholder={setup ? 'At least 12 characters' : 'Your password'}
+              />
+            </label>
+            {error && <Notice>{error}</Notice>}
+            <button className="m3-btn m3-btn-filled full" disabled={busy}>
+              <span>{busy ? 'Connecting…' : setup ? 'Create owner account' : 'Sign in'}</span>
+              <ArrowRight size={18} />
+            </button>
+          </form>
+        </div>
+      </div>
+    </main>
+  );
+}
+
+export function App() {
+  const [user, setUser] = useState<User | null>(null);
+  const [setup, setSetup] = useState(false);
+  const [ready, setReady] = useState(false);
+  const [fatal, setFatal] = useState('');
+
+  const [route, setRoute] = useState<RouteState>(() => parseHash());
+  const [lastPage, setLastPage] = useState('home');
+  const [query, setQuery] = useState('');
+  const [sort, setSort] = useState<CatalogSort>('recent');
+  const [genre, setGenre] = useState('');
+  const [unwatched, setUnwatched] = useState(false);
+  const [qualityFilter, setQualityFilter] = useState<CatalogQuality | ''>('');
+
+  const [libraries, setLibraries] = useState<Library[]>([]);
+  const [items, setItems] = useState<CatalogItem[]>([]);
+  const [total, setTotal] = useState(0);
+  const [availableGenres, setAvailableGenres] = useState<string[]>([]);
+  const [continuing, setContinuing] = useState<Media[]>([]);
+  const [recentlyAdded, setRecentlyAdded] = useState<CatalogItem[]>([]);
+  const [status, setStatus] = useState<ServerStatus | null>(null);
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [playing, setPlaying] = useState<Media | null>(null);
+  const [revision, setRevision] = useState(0);
+  const [spotlightIndex, setSpotlightIndex] = useState(0);
+
+  const searchInputRef = useRef<HTMLInputElement>(null);
+
+  const navigate = useCallback((next: RouteState) => {
+    const hash = routeToHash(next);
+    if (window.location.hash !== hash) window.location.hash = hash;
+    setRoute(next);
+    if (next.kind === 'page') setLastPage(next.page);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, []);
+
+  useEffect(() => {
+    const onHash = () => {
+      const next = parseHash();
+      setRoute(next);
+      if (next.kind === 'page') setLastPage(next.page);
+    };
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, []);
+
+  // Auth bootstrap
+  useEffect(() => {
+    void (async () => {
+      try {
+        const info = await api('/api/auth/status');
+        setSetup(info.setupRequired);
+        if (!info.setupRequired) {
+          try {
+            setUser((await api('/api/auth/me')).user);
+          } catch {
+            // Show login screen.
+          }
+        }
+      } catch (e) {
+        setFatal((e as Error).message);
+      } finally {
+        setReady(true);
+      }
+    })();
+  }, []);
+
+  // Poll server status and libraries
+  useEffect(() => {
+    if (!user) return;
+    let active = true;
+    async function refresh() {
+      try {
+        const [s, l] = await Promise.all([api<ServerStatus>('/api/status'), api<Library[]>('/api/libraries')]);
+        if (active) {
+          setStatus(s);
+          setLibraries(l);
+        }
+      } catch (e) {
+        if (active) setError((e as Error).message);
+      }
+    }
+    void refresh();
+    const timer = setInterval(refresh, 10_000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [user, revision]);
+
+  const activePage = route.kind === 'page' ? route.page : lastPage;
+
+  // Fetch main catalog view
+  useEffect(() => {
+    if (!user || route.kind !== 'page' || route.page === 'settings') return;
+    let active = true;
+    const timeout = setTimeout(async () => {
+      setLoading(true);
+      setError('');
+      try {
+        const params = new URLSearchParams({
+          q: query,
+          view: ['movies', 'shows', 'favorites', 'continue'].includes(route.page) ? route.page : 'all',
+          sort,
+        });
+        if (route.page.startsWith('library:')) params.set('library', route.page.slice(8));
+        if (genre) params.set('genre', genre);
+        if (unwatched) params.set('unwatched', 'true');
+        if (qualityFilter) params.set('quality', qualityFilter);
+
+        const fetches: [Promise<CatalogResponse>, Promise<CatalogResponse | null>, Promise<CatalogResponse | null>] = [
+          api<CatalogResponse>('/api/catalog?' + params),
+          route.page === 'home' && !query
+            ? api<CatalogResponse>('/api/catalog?view=continue&limit=12').catch(() => null)
+            : Promise.resolve(null),
+          route.page === 'home' && !query
+            ? api<CatalogResponse>('/api/catalog?view=all&sort=recent&limit=12').catch(() => null)
+            : Promise.resolve(null),
+        ];
+
+        const [main, cont, recent] = await Promise.all(fetches);
+        if (!active) return;
+        setItems(main.items);
+        setTotal(main.total);
+        if (main.genres) setAvailableGenres(main.genres);
+        if (cont) setContinuing(cont.items.flatMap(i => (i.kind === 'media' ? [i.media] : [])));
+        if (recent) setRecentlyAdded(recent.items);
+      } catch (e) {
+        if (active) setError((e as Error).message);
+      } finally {
+        if (active) setLoading(false);
+      }
+    }, 150);
+    return () => {
+      active = false;
+      clearTimeout(timeout);
+    };
+  }, [user, route, query, sort, genre, unwatched, qualityFilter, revision]);
+
+  // Global keyboard shortcuts: "/" focuses search, "Escape" navigates back
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (playing) return;
+      const inInput =
+        e.target instanceof HTMLInputElement ||
+        e.target instanceof HTMLTextAreaElement ||
+        e.target instanceof HTMLSelectElement;
+      if (e.key === '/' && !inInput && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault();
+        if (route.kind !== 'page' || route.page === 'settings') navigate({ kind: 'page', page: 'home' });
+        setTimeout(() => searchInputRef.current?.focus(), 0);
+      } else if (e.key === 'Escape') {
+        if (inInput && document.activeElement === searchInputRef.current) {
+          setQuery('');
+          searchInputRef.current?.blur();
+        } else if (route.kind !== 'page') {
+          navigate({ kind: 'page', page: lastPage });
+        }
+      }
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [playing, route, lastPage, navigate]);
+
+  const spotlightItems = useMemo<CatalogItem[]>(() => {
+    const list: CatalogItem[] = [];
+    const seen = new Set<string>();
+    for (const m of continuing.slice(0, 2)) {
+      if (!seen.has(m.id)) {
+        seen.add(m.id);
+        list.push({ kind: 'media', id: m.id, media: m });
+      }
+    }
+    for (const item of recentlyAdded.length ? recentlyAdded : items) {
+      if (list.length >= 5) break;
+      if (!seen.has(item.id)) {
+        seen.add(item.id);
+        list.push(item);
+      }
+    }
+    return list;
+  }, [continuing, recentlyAdded, items]);
+
+  useEffect(() => {
+    if (spotlightIndex >= spotlightItems.length) setSpotlightIndex(0);
+  }, [spotlightItems.length, spotlightIndex]);
+
+  if (!ready) {
+    return (
+      <div className="m3-splash">
+        <Mark />
+        <p>Opening your personal cinema…</p>
+      </div>
+    );
+  }
+  if (fatal) {
+    return (
+      <div className="m3-splash">
+        <Mark />
+        <Notice>{fatal}</Notice>
+        <button className="m3-btn m3-btn-filled" onClick={() => location.reload()}>
+          Reconnect
+        </button>
+      </div>
+    );
+  }
+  if (!user) {
+    return (
+      <Login
+        setup={setup}
+        onLogin={u => {
+          setUser(u);
+          setSetup(false);
+        }}
+      />
+    );
+  }
+
+  const pageLabels: Record<string, string> = {
+    home: 'Discover',
+    movies: 'Movies',
+    shows: 'TV Shows',
+    continue: 'Continue Watching',
+    favorites: 'Favorites',
+    settings: 'Settings',
+  };
+  const pageTitle =
+    pageLabels[activePage] || libraries.find(l => 'library:' + l.id === activePage)?.name || 'Your Collection';
+
+  const selectItem = (item: CatalogItem) => {
+    if (item.kind === 'series') navigate({ kind: 'series', id: item.series.id });
+    else navigate({ kind: 'title', id: item.media.id });
+  };
+
+  const goPage = (p: string) => {
+    setQuery('');
+    setGenre('');
+    setUnwatched(false);
+    setQualityFilter('');
+    navigate({ kind: 'page', page: p });
+  };
+
+  const primaryNav = [
+    ['home', Home, 'Discover'],
+    ['movies', Film, 'Movies'],
+    ['shows', Tv, 'TV Shows'],
+    ['continue', Clock3, 'Continue'],
+    ['favorites', Heart, 'Favorites'],
+  ] as const;
+
+  const hasFilters = Boolean(genre || unwatched || qualityFilter || query);
+  const quickResume = continuing[0];
+
+  return (
+    <div className="m3-shell">
+      {/* Desktop / Tablet Material 3 Expressive Navigation Drawer / Rail */}
+      <aside className="m3-rail" aria-label="Main navigation">
+        <div className="m3-rail-top">
+          <button className="m3-brand-btn" onClick={() => goPage('home')} aria-label="Kathrine Home">
+            <Mark />
+          </button>
+
+          {quickResume && (
+            <button
+              className="m3-fab-resume"
+              onClick={() => setPlaying(quickResume)}
+              title={`Resume ${quickResume.series ? quickResume.series + ' · ' : ''}${quickResume.title}`}
+            >
+              <Play size={18} fill="currentColor" />
+              <div className="m3-fab-copy">
+                <small>RESUME</small>
+                <strong>{quickResume.series || quickResume.title}</strong>
+              </div>
+            </button>
+          )}
+        </div>
+
+        <nav className="m3-nav-group">
+          <span className="m3-nav-label">BROWSE</span>
+          {primaryNav.map(([id, Icon, label]) => {
+            const active = route.kind === 'page' && route.page === id;
+            return (
+              <button key={id} className={`m3-nav-item ${active ? 'is-active' : ''}`} onClick={() => goPage(id)}>
+                <span className="m3-nav-pill">
+                  <Icon size={20} />
+                </span>
+                <span className="m3-nav-text">{label}</span>
+              </button>
+            );
+          })}
+        </nav>
+
+        {libraries.length > 0 && (
+          <nav className="m3-nav-group">
+            <span className="m3-nav-label">LIBRARIES</span>
+            {libraries.map(l => {
+              const id = 'library:' + l.id;
+              const active = route.kind === 'page' && route.page === id;
+              return (
+                <button key={l.id} className={`m3-nav-item ${active ? 'is-active' : ''}`} onClick={() => goPage(id)}>
+                  <span className="m3-nav-pill">{l.kind === 'shows' ? <Tv size={19} /> : <Film size={19} />}</span>
+                  <span className="m3-nav-text">{l.name}</span>
+                  <span className="m3-nav-count">{l.count}</span>
+                </button>
+              );
+            })}
+          </nav>
+        )}
+
+        <div className="m3-rail-bottom">
+          <div className="m3-server-chip">
+            <span className="live-dot" />
+            <div>
+              <strong>{status?.hostname || 'Connecting…'}</strong>
+              <small>{status?.scan.running ? `Scanning ${status.scan.scanned}` : `${status?.mediaCount || 0} media files`}</small>
+            </div>
+            <Wifi size={15} />
+          </div>
+          <button
+            className={`m3-nav-item ${route.kind === 'page' && route.page === 'settings' ? 'is-active' : ''}`}
+            onClick={() => goPage('settings')}
+          >
+            <span className="m3-nav-pill">
+              <Settings2 size={19} />
+            </span>
+            <span className="m3-nav-text">Settings</span>
+          </button>
+          <button
+            className="m3-nav-item"
+            onClick={async () => {
+              await post('/api/auth/logout');
+              setUser(null);
+            }}
+          >
+            <span className="m3-nav-pill">
+              <LogOut size={19} />
+            </span>
+            <span className="m3-nav-text">Sign out</span>
+          </button>
+        </div>
+      </aside>
+
+      {/* Main Content Area */}
+      <div className="m3-main">
+        <header className="m3-topbar">
+          <div className="m3-topbar-left">
+            {route.kind !== 'page' ? (
+              <button className="m3-btn m3-btn-tonal small" onClick={() => navigate({ kind: 'page', page: lastPage })}>
+                <ArrowLeft size={16} />
+                Back to {pageTitle}
+              </button>
+            ) : (
+              <div className="m3-breadcrumbs">
+                <span>Kathrine</span>
+                <ChevronRight size={14} />
+                <strong>{pageTitle}</strong>
+              </div>
+            )}
+          </div>
+
+          <div className="m3-topbar-right">
+            <label className="m3-searchbar">
+              <Search size={18} />
+              <input
+                ref={searchInputRef}
+                value={query}
+                onChange={e => {
+                  setQuery(e.target.value);
+                  if (route.kind !== 'page' || route.page === 'settings') navigate({ kind: 'page', page: 'home' });
+                }}
+                placeholder="Search titles, shows, genres, year…"
+                aria-label="Search your collection"
+              />
+              {query ? (
+                <button type="button" className="m3-search-clear" onClick={() => setQuery('')} aria-label="Clear search">
+                  <X size={15} />
+                </button>
+              ) : (
+                <kbd>/</kbd>
+              )}
+            </label>
+            <button
+              className="m3-avatar"
+              title={`${user.username} (${user.admin ? 'Owner' : 'Viewer'})`}
+              onClick={() => goPage('settings')}
+            >
+              {user.username.slice(0, 1).toUpperCase()}
+            </button>
+          </div>
+        </header>
+
+        <main className="m3-content">
+          {route.kind === 'title' ? (
+            <TitleDetailView
+              id={route.id}
+              isAdmin={user.admin}
+              revision={revision}
+              onBack={() => navigate({ kind: 'page', page: lastPage })}
+              onPlay={setPlaying}
+              onRefresh={() => setRevision(v => v + 1)}
+            />
+          ) : route.kind === 'series' ? (
+            <SeriesDetailView
+              id={route.id}
+              revision={revision}
+              onBack={() => navigate({ kind: 'page', page: lastPage })}
+              onSelectEpisode={m => navigate({ kind: 'title', id: m.id })}
+              onPlay={setPlaying}
+              onRefresh={() => setRevision(v => v + 1)}
+            />
+          ) : route.page === 'settings' ? (
+            <Settings user={user} status={status} libraries={libraries} refresh={() => setRevision(v => v + 1)} />
+          ) : (
+            <>
+              {/* Smart Spotlight Hero on Discover */}
+              {route.page === 'home' && !hasFilters && spotlightItems.length > 0 && (
+                <SpotlightHero
+                  items={spotlightItems}
+                  activeIndex={spotlightIndex}
+                  onSelectIndex={setSpotlightIndex}
+                  onDetails={selectItem}
+                  onPlay={setPlaying}
+                />
+              )}
+
+              {/* Continue Watching Horizontal Rail */}
+              {route.page === 'home' && !hasFilters && continuing.length > 0 && (
+                <section className="m3-shelf">
+                  <div className="m3-section-head">
+                    <div>
+                      <span className="m3-eyebrow">PICK UP WHERE YOU LEFT OFF</span>
+                      <h2>Continue Watching</h2>
+                    </div>
+                    <button className="m3-btn m3-btn-text" onClick={() => goPage('continue')}>
+                      View all <ChevronRight size={16} />
+                    </button>
+                  </div>
+                  <div className="m3-rail-scroll">
+                    {continuing.map(m => (
+                      <ContinueCard
+                        key={m.id}
+                        media={m}
+                        onPlay={() => setPlaying(m)}
+                        onDetails={() => navigate({ kind: 'title', id: m.id })}
+                      />
+                    ))}
+                  </div>
+                </section>
+              )}
+
+              {/* Recently Added Horizontal Rail */}
+              {route.page === 'home' && !hasFilters && recentlyAdded.length > 0 && (
+                <section className="m3-shelf">
+                  <div className="m3-section-head">
+                    <div>
+                      <span className="m3-eyebrow">FRESH IN YOUR LIBRARY</span>
+                      <h2>Recently Added</h2>
+                    </div>
+                  </div>
+                  <div className="m3-rail-scroll posters">
+                    {recentlyAdded.slice(0, 10).map(item => (
+                      <CatalogCard key={'recent-' + item.id} item={item} compact onSelect={() => selectItem(item)} />
+                    ))}
+                  </div>
+                </section>
+              )}
+
+              {error && <Notice>{error}</Notice>}
+
+              {/* Main Collection Grid with M3 Expressive Sort + Filter Chips */}
+              <section className="m3-collection">
+                <div className="m3-section-head">
+                  <div>
+                    <span className="m3-eyebrow">{query ? 'SEARCH RESULTS' : 'YOUR COLLECTION'}</span>
+                    <h2>
+                      {query ? `Results for “${query}”` : pageTitle}
+                      <span className="m3-count-pill">{total}</span>
+                    </h2>
+                  </div>
+
+                  <div className="m3-toolbar-right">
+                    {route.page !== 'continue' && (
+                      <div className="m3-segmented compact" role="group" aria-label="Sort titles">
+                        {(
+                          [
+                            ['recent', 'Recent'],
+                            ['year', 'Year'],
+                            ['title', 'A–Z'],
+                          ] as const
+                        ).map(([id, label]) => (
+                          <button
+                            key={id}
+                            className={`m3-seg-btn ${sort === id ? 'is-active' : ''}`}
+                            onClick={() => setSort(id)}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    <button
+                      className="m3-icon-btn tonal"
+                      onClick={() => setRevision(v => v + 1)}
+                      aria-label="Refresh collection"
+                      title="Refresh collection"
+                    >
+                      <RefreshCw size={17} className={loading ? 'spin' : ''} />
+                    </button>
+                  </div>
+                </div>
+
+                {/* Filter Chips */}
+                {route.page !== 'continue' && (
+                  <div className="m3-filter-bar">
+                    <button
+                      className={`m3-chip ${unwatched ? 'is-selected' : ''}`}
+                      onClick={() => setUnwatched(v => !v)}
+                    >
+                      {unwatched && <Check size={14} />}
+                      Unwatched
+                    </button>
+                    <button
+                      className={`m3-chip ${qualityFilter === '4k' ? 'is-selected' : ''}`}
+                      onClick={() => setQualityFilter(v => (v === '4k' ? '' : '4k'))}
+                    >
+                      {qualityFilter === '4k' && <Check size={14} />}
+                      4K UHD
+                    </button>
+                    <button
+                      className={`m3-chip ${qualityFilter === 'hdr' ? 'is-selected' : ''}`}
+                      onClick={() => setQualityFilter(v => (v === 'hdr' ? '' : 'hdr'))}
+                    >
+                      {qualityFilter === 'hdr' && <Check size={14} />}
+                      HDR
+                    </button>
+                    {availableGenres.slice(0, 10).map(g => (
+                      <button
+                        key={g}
+                        className={`m3-chip ${genre === g ? 'is-selected' : ''}`}
+                        onClick={() => setGenre(cur => (cur === g ? '' : g))}
+                      >
+                        {genre === g && <Check size={14} />}
+                        {g}
+                      </button>
+                    ))}
+                    {hasFilters && (
+                      <button
+                        className="m3-chip is-clear"
+                        onClick={() => {
+                          setQuery('');
+                          setGenre('');
+                          setUnwatched(false);
+                          setQualityFilter('');
+                        }}
+                      >
+                        <X size={14} />
+                        Clear filters
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {loading && !items.length ? (
+                  <div className="m3-empty">
+                    <RefreshCw size={28} className="spin" />
+                    <h3>Opening your library…</h3>
+                  </div>
+                ) : !items.length ? (
+                  <div className="m3-empty">
+                    <LibraryBig size={36} />
+                    <h3>
+                      {hasFilters
+                        ? 'No matching titles'
+                        : route.page === 'favorites'
+                          ? 'Save your favorites here'
+                          : route.page === 'continue'
+                            ? 'Nothing in progress yet'
+                            : 'Your cinema starts here'}
+                    </h3>
+                    <p>
+                      {hasFilters
+                        ? 'Try clearing a filter or searching by another title, genre, or year.'
+                        : route.page === 'favorites'
+                          ? 'Open any movie or episode and tap Favorite to keep it close.'
+                          : libraries.length
+                            ? 'Your server may still be scanning. Refresh in a moment.'
+                            : 'Add your movie and TV show folders in Settings to bring your collection home.'}
+                    </p>
+                    {hasFilters ? (
+                      <button
+                        className="m3-btn m3-btn-tonal"
+                        onClick={() => {
+                          setQuery('');
+                          setGenre('');
+                          setUnwatched(false);
+                          setQualityFilter('');
+                        }}
+                      >
+                        Reset filters
+                      </button>
+                    ) : (
+                      user.admin && (
+                        <button className="m3-btn m3-btn-filled" onClick={() => goPage('settings')}>
+                          Manage libraries
+                          <ArrowRight size={16} />
+                        </button>
+                      )
+                    )}
+                  </div>
+                ) : (
+                  <div className="m3-media-grid">
+                    {items.map(item => (
+                      <CatalogCard key={item.id} item={item} onSelect={() => selectItem(item)} />
+                    ))}
+                  </div>
+                )}
+
+                {items.length < total && items.length > 0 && (
+                  <div className="m3-load-more-wrap">
+                    <button
+                      className="m3-btn m3-btn-tonal"
+                      onClick={async () => {
+                        const params = new URLSearchParams({
+                          q: query,
+                          offset: String(items.length),
+                          view: ['movies', 'shows', 'favorites', 'continue'].includes(route.page) ? route.page : 'all',
+                          sort,
+                        });
+                        if (route.page.startsWith('library:')) params.set('library', route.page.slice(8));
+                        if (genre) params.set('genre', genre);
+                        if (unwatched) params.set('unwatched', 'true');
+                        if (qualityFilter) params.set('quality', qualityFilter);
+                        try {
+                          const data = await api<CatalogResponse>('/api/catalog?' + params);
+                          setItems(v => [...v, ...data.items]);
+                        } catch (e) {
+                          setError((e as Error).message);
+                        }
+                      }}
+                    >
+                      <ArrowDownToLine size={16} />
+                      Load more titles
+                    </button>
+                  </div>
+                )}
+              </section>
+
+              <footer className="m3-footer">
+                <span>KATHRINE · PERSONAL CINEMA</span>
+                <span>
+                  <span className="live-dot" />
+                  {status?.mediaCount || 0} media files · Original quality by default
+                </span>
+              </footer>
+            </>
+          )}
+        </main>
+      </div>
+
+      {/* Mobile Material 3 Bottom Navigation Bar */}
+      <nav className="m3-bottom-bar" aria-label="Mobile navigation">
+        {(
+          [
+            ['home', Home, 'Discover'],
+            ['movies', Film, 'Movies'],
+            ['shows', Tv, 'Shows'],
+            ['favorites', Heart, 'Saved'],
+            ['settings', Settings2, 'Settings'],
+          ] as const
+        ).map(([id, Icon, label]) => {
+          const active = route.kind === 'page' && route.page === id;
+          return (
+            <button key={id} className={`m3-bottom-item ${active ? 'is-active' : ''}`} onClick={() => goPage(id)}>
+              <span className="m3-bottom-pill">
+                <Icon size={20} />
+              </span>
+              <span>{label}</span>
+            </button>
+          );
+        })}
+      </nav>
+
+      {/* Fullscreen Cinema Player */}
+      {playing && (
+        <Player
+          media={playing}
+          isAdmin={user.admin}
+          onPlayMedia={next => setPlaying(next)}
+          close={() => {
+            setPlaying(null);
+            setRevision(v => v + 1);
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+function SpotlightHero({
+  items,
+  activeIndex,
+  onSelectIndex,
+  onDetails,
+  onPlay,
+}: {
+  items: CatalogItem[];
+  activeIndex: number;
+  onSelectIndex: (index: number) => void;
+  onDetails: (item: CatalogItem) => void;
+  onPlay: (media: Media) => void;
+}) {
+  const item = items[activeIndex] || items[0];
+  const series = item.kind === 'series' ? item.series : null;
+  const media = item.kind === 'media' ? item.media : null;
+  const artId = series?.imageMediaId || media!.id;
+  const artKind = media?.series ? 'still' : 'backdrop';
+  const artVer = series?.artworkVersion || media?.artworkVersion;
+  const isResuming = Boolean(media && media.position > 0 && !media.completed);
+  const badge = series ? seriesQualityLabel(series) : qualityLabel(media!);
+  const hdr = series ? series.hdr?.toUpperCase() : hdrLabel(media!);
+
+  return (
+    <section className="m3-hero">
+      <img className="m3-hero-bg" src={imageUrl(artId, artKind, artVer)} alt="" />
+      <div className="m3-hero-scrim" />
+
+      <div className="m3-hero-top">
+        <span className="m3-pill-badge glass">
+          <span className="live-dot" />
+          {isResuming ? 'CONTINUE WATCHING' : series ? 'FEATURED SERIES' : 'SPOTLIGHT'}
+        </span>
+
+        {items.length > 1 && (
+          <div className="m3-hero-dots" role="tablist" aria-label="Spotlight titles">
+            {items.map((entry, idx) => (
+              <button
+                key={entry.id}
+                role="tab"
+                aria-selected={idx === activeIndex}
+                aria-label={`Spotlight ${idx + 1}: ${entry.kind === 'series' ? entry.series.title : entry.media.title}`}
+                className={`m3-hero-dot ${idx === activeIndex ? 'is-active' : ''}`}
+                onClick={() => onSelectIndex(idx)}
+              />
+            ))}
+          </div>
+        )}
+      </div>
+
+      <div className="m3-hero-body">
+        <div className="m3-chip-row">
+          <span className="m3-pill-badge accent">{series ? 'TV SERIES' : badge}</span>
+          {series && badge && <span className="m3-pill-badge glass">{badge}</span>}
+          {hdr && <span className="m3-pill-badge tertiary">{hdr}</span>}
+          {series ? (
+            <>
+              {series.year && <span className="m3-meta-text">{series.year}</span>}
+              <span className="m3-meta-text">
+                {series.seasonCount} {series.seasonCount === 1 ? 'season' : 'seasons'} · {series.episodeCount} episodes
+              </span>
+            </>
+          ) : (
+            <>
+              <span className="m3-meta-text">{episodeMeta(media!)}</span>
+              <span className="m3-meta-text">{duration(media!.duration)}</span>
+            </>
+          )}
+          {(series?.genres || media?.genres)?.slice(0, 2).map(g => (
+            <span className="m3-meta-pill" key={g}>
+              {g}
+            </span>
+          ))}
+        </div>
+
+        <h1>{series?.title || media!.title}</h1>
+        <p className="m3-hero-overview">
+          {series
+            ? series.overview || 'Every season in order—pick up where you left off or start from episode one.'
+            : media!.overview || 'Streamed directly from your personal server in original quality.'}
+        </p>
+
+        <div className="m3-btn-row">
+          <button
+            className="m3-btn m3-btn-filled large"
+            onClick={() => (series ? onDetails(item) : onPlay(media!))}
+          >
+            <Play size={19} fill="currentColor" />
+            <span>{series ? 'Explore series' : isResuming ? `Resume · ${duration(media!.position)}` : 'Watch now'}</span>
+          </button>
+          <button className="m3-btn m3-btn-glass large" onClick={() => onDetails(item)}>
+            <Info size={18} />
+            <span>Details</span>
+          </button>
+        </div>
+      </div>
+
+      <div className="m3-hero-foot">
+        <span>
+          <Monitor size={14} /> Direct original stream ready
+        </span>
+      </div>
+    </section>
+  );
+}
+
+function ContinueCard({
+  media,
+  onPlay,
+  onDetails,
+}: {
+  media: Media;
+  onPlay: () => void;
+  onDetails: () => void;
+}) {
+  const pct = media.duration > 0 ? Math.min(100, Math.round((media.position / media.duration) * 100)) : 0;
+  const left = Math.max(0, media.duration - media.position);
+
+  return (
+    <article className="m3-continue-card">
+      <button className="m3-continue-art" onClick={onPlay} aria-label={`Resume ${media.series || media.title}`}>
+        <img
+          loading="lazy"
+          src={imageUrl(media.id, media.series ? 'still' : 'backdrop', media.artworkVersion)}
+          alt=""
+          onError={e => {
+            e.currentTarget.style.display = 'none';
+          }}
+        />
+        <div className="m3-continue-scrim" />
+        <span className="m3-play-fab">
+          <Play size={20} fill="currentColor" />
+        </span>
+        <span className="m3-time-left-pill">{duration(left)} left</span>
+        <div className="m3-progress-track">
+          <div style={{ width: `${pct}%` }} />
+        </div>
+      </button>
+      <div className="m3-continue-info">
+        <button className="m3-continue-title" onClick={onDetails}>
+          <strong>{media.series || media.title}</strong>
+          <small>{media.series ? `${episodeMeta(media)} · ${media.title}` : `${media.year || 'Film'} · ${pct}% watched`}</small>
+        </button>
+      </div>
+    </article>
+  );
+}
+
+function CatalogCard({
+  item,
+  compact = false,
+  onSelect,
+}: {
+  item: CatalogItem;
+  compact?: boolean;
+  onSelect: () => void;
+}) {
+  const series = item.kind === 'series' ? item.series : null;
+  const media = item.kind === 'media' ? item.media : null;
+  const title = series?.title || media!.title;
+  const qual = series ? seriesQualityLabel(series) : qualityLabel(media!);
+  const isWatched = series ? series.completedEpisodes === series.episodeCount && series.episodeCount > 0 : Boolean(media!.completed);
+
+  return (
+    <button className={`m3-poster-card ${compact ? 'is-compact' : ''}`} onClick={onSelect}>
+      <div className="m3-poster-frame">
+        <img
+          loading="lazy"
+          src={imageUrl(
+            series?.imageMediaId || media!.id,
+            series || !media?.series ? 'poster' : 'still',
+            series?.artworkVersion || media?.artworkVersion
+          )}
+          alt=""
+          onError={e => {
+            e.currentTarget.style.display = 'none';
+          }}
+        />
+        <div className="m3-poster-fallback">
+          {series ? <Tv size={30} /> : <Film size={30} />}
+          <span>{title}</span>
+        </div>
+
+        <div className="m3-poster-badges">
+          <span className="m3-poster-tag">{series ? 'SERIES' : qual}</span>
+          {isWatched && (
+            <span className="m3-watched-dot" title="Watched">
+              <Check size={13} />
+            </span>
+          )}
+        </div>
+
+        <div className="m3-poster-hover">
+          <span className="m3-play-fab">{series ? <LibraryBig size={20} /> : <Play size={20} fill="currentColor" />}</span>
+        </div>
+
+        {media && media.position > 0 && !media.completed && (
+          <div className="m3-progress-track">
+            <div style={{ width: `${Math.min(100, (media.position / media.duration) * 100)}%` }} />
+          </div>
+        )}
+        {series && series.completedEpisodes > 0 && series.completedEpisodes < series.episodeCount && (
+          <div className="m3-progress-track">
+            <div style={{ width: `${Math.min(100, (series.completedEpisodes / series.episodeCount) * 100)}%` }} />
+          </div>
+        )}
+      </div>
+
+      <div className="m3-poster-copy">
+        <h3>{title}</h3>
+        <div className="m3-poster-meta">
+          {series ? (
+            <span>
+              {series.seasonCount} {series.seasonCount === 1 ? 'season' : 'seasons'} · {series.episodeCount} ep
+            </span>
+          ) : (
+            <span>
+              {episodeMeta(media!)} · {duration(media!.duration)}
+            </span>
+          )}
+        </div>
+      </div>
+    </button>
+  );
+}
+
+function TitleDetailView({
+  id,
+  isAdmin,
+  revision,
+  onBack,
+  onPlay,
+  onRefresh,
+}: {
+  id: string;
+  isAdmin: boolean;
+  revision: number;
+  onBack: () => void;
+  onPlay: (media: Media) => void;
+  onRefresh: () => void;
+}) {
+  const [media, setMedia] = useState<Media | null>(null);
+  const [error, setError] = useState('');
+  const [subMessage, setSubMessage] = useState('');
+  const [busySub, setBusySub] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    setError('');
+    void api<Media>('/api/media/' + encodeURIComponent(id))
+      .then(data => {
+        if (active) setMedia(data);
+      })
+      .catch(e => {
+        if (active) setError((e as Error).message);
+      });
+    return () => {
+      active = false;
+    };
+  }, [id, revision]);
+
+  if (error) {
+    return (
+      <div className="m3-empty">
+        <Notice>{error}</Notice>
+        <button className="m3-btn m3-btn-tonal" onClick={onBack}>
+          Back to library
+        </button>
+      </div>
+    );
+  }
+  if (!media) {
+    return (
+      <div className="m3-empty">
+        <RefreshCw size={28} className="spin" />
+        <h3>Loading title…</h3>
+      </div>
+    );
+  }
+
+  const hdr = hdrLabel(media);
+  const canResume = media.position > 0 && !media.completed;
+
+  async function toggleFavorite() {
+    if (!media) return;
+    try {
+      await progress(media.id, { favorite: !media.favorite });
+      setMedia({ ...media, favorite: !media.favorite });
+      onRefresh();
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }
+
+  async function toggleWatched() {
+    if (!media) return;
+    try {
+      const nextCompleted = !media.completed;
+      const nextPos = nextCompleted ? media.duration : 0;
+      await progress(media.id, { completed: nextCompleted, position: nextPos });
+      setMedia({ ...media, completed: nextCompleted, position: nextPos });
+      onRefresh();
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }
+
+  async function findSubtitles() {
+    if (!media) return;
+    setBusySub(true);
+    setSubMessage('');
+    try {
+      await post(`/api/media/${media.id}/subtitles/fetch`, {});
+      setSubMessage('Subtitle search started. New English tracks will appear in the player.');
+    } catch (e) {
+      setSubMessage((e as Error).message);
+    } finally {
+      setBusySub(false);
+    }
+  }
+
+  return (
+    <article className="m3-detail-page">
+      <div className="m3-detail-hero">
+        <img
+          className="m3-detail-backdrop"
+          src={imageUrl(media.id, media.series ? 'still' : 'backdrop', media.artworkVersion)}
+          alt=""
+        />
+        <div className="m3-detail-scrim" />
+
+        <div className="m3-detail-grid">
+          <div className="m3-detail-poster">
+            <img
+              src={imageUrl(media.id, media.series ? 'still' : 'poster', media.artworkVersion)}
+              alt=""
+              onError={e => {
+                e.currentTarget.style.display = 'none';
+              }}
+            />
+          </div>
+
+          <div className="m3-detail-copy">
+            <span className="m3-eyebrow">{media.series ? `${media.series} · ${episodeMeta(media)}` : 'FEATURE FILM'}</span>
+            <h1>{media.title}</h1>
+
+            <div className="m3-chip-row">
+              <span className="m3-pill-badge accent">{qualityLabel(media)}</span>
+              {hdr && <span className="m3-pill-badge tertiary">{hdr}</span>}
+              <span className="m3-meta-text">{media.year || episodeMeta(media)}</span>
+              <span className="m3-meta-text">{duration(media.duration)}</span>
+              {media.genres?.map(g => (
+                <span className="m3-meta-pill" key={g}>
+                  {g}
+                </span>
+              ))}
+            </div>
+
+            {media.overview && <p className="m3-detail-overview">{media.overview}</p>}
+
+            <div className="m3-btn-row">
+              <button className="m3-btn m3-btn-filled large" onClick={() => onPlay(media)}>
+                <Play size={19} fill="currentColor" />
+                <span>{canResume ? `Resume · ${duration(media.position)}` : 'Watch now'}</span>
+              </button>
+              {canResume && (
+                <button
+                  className="m3-btn m3-btn-tonal large"
+                  onClick={() => onPlay({ ...media, position: 0, completed: false })}
+                >
+                  <RotateCcw size={17} />
+                  <span>Start over</span>
+                </button>
+              )}
+              <button
+                className={`m3-btn m3-btn-outlined large ${media.favorite ? 'is-active' : ''}`}
+                onClick={() => void toggleFavorite()}
+              >
+                <Heart size={18} fill={media.favorite ? 'currentColor' : 'none'} />
+                <span>{media.favorite ? 'Favorited' : 'Favorite'}</span>
+              </button>
+              <button className="m3-btn m3-btn-outlined large" onClick={() => void toggleWatched()}>
+                <Check size={18} />
+                <span>{media.completed ? 'Watched' : 'Mark watched'}</span>
+              </button>
+              {isAdmin && (
+                <button className="m3-btn m3-btn-text" disabled={busySub} onClick={() => void findSubtitles()}>
+                  <Download size={16} />
+                  <span>{busySub ? 'Searching…' : 'Find English subtitles'}</span>
+                </button>
+              )}
+            </div>
+
+            {subMessage && <div className="m3-banner is-success">{subMessage}</div>}
+          </div>
+        </div>
+      </div>
+
+      <section className="m3-card">
+        <details className="m3-details">
+          <summary>Playback & original file details</summary>
+          <div className="m3-chip-row">
+            <span className="m3-badge">{qualityLabel(media)}</span>
+            {hdr && <span className="m3-badge">{hdr}</span>}
+            <span className="m3-badge">{fileSize(media.size)}</span>
+            <span className="m3-badge">{(media.bitrate / 1e6).toFixed(1)} Mb/s</span>
+            <span className="m3-badge">{media.container.toUpperCase()}</span>
+          </div>
+          <div className="m3-stream-list">
+            {media.streams.map(s => (
+              <div className="m3-stream-row" key={s.index}>
+                <span className="m3-stream-type">{s.type}</span>
+                <strong>
+                  {s.codec.toUpperCase()}
+                  {s.profile ? ' · ' + s.profile : ''}
+                </strong>
+                <small>
+                  {s.type === 'video'
+                    ? `${s.width} × ${s.height} · ${s.bitDepth}-bit${s.hdr ? ' · ' + s.hdr.toUpperCase() : ''}`
+                    : s.type === 'audio'
+                      ? `${s.channels} channels · ${s.language || 'und'}${s.title ? ' · ' + s.title : ''}`
+                      : s.language || s.title || 'und'}
+                </small>
+              </div>
+            ))}
+          </div>
+          <p className="m3-muted">
+            Kathrine streams your original file without re-encoding whenever your device supports it. Conversion always asks first.
+          </p>
+        </details>
+        <MetadataAttribution sources={media.metadataSources} />
+      </section>
+    </article>
+  );
+}
+
+function SeriesDetailView({
+  id,
+  revision,
+  onBack,
+  onSelectEpisode,
+  onPlay,
+  onRefresh,
+}: {
+  id: string;
+  revision: number;
+  onBack: () => void;
+  onSelectEpisode: (media: Media) => void;
+  onPlay: (media: Media) => void;
+  onRefresh: () => void;
+}) {
+  const [detail, setDetail] = useState<SeriesDetail | null>(null);
+  const [seasonKey, setSeasonKey] = useState('');
+  const [error, setError] = useState('');
+  const [busyBatch, setBusyBatch] = useState(false);
+
+  const load = useCallback(async () => {
+    try {
+      const value = await api<SeriesDetail>('/api/series/' + encodeURIComponent(id));
+      setDetail(value);
+      setError('');
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }, [id]);
+
+  useEffect(() => {
+    void load();
+  }, [load, revision]);
+
+  if (error) {
+    return (
+      <div className="m3-empty">
+        <Notice>{error}</Notice>
+        <button className="m3-btn m3-btn-tonal" onClick={onBack}>
+          Back to library
+        </button>
+      </div>
+    );
+  }
+  if (!detail) {
+    return (
+      <div className="m3-empty">
+        <RefreshCw size={28} className="spin" />
+        <h3>Loading series…</h3>
+      </div>
+    );
+  }
+
+  const currentSeason =
+    detail.seasons.find(s => String(s.number) === seasonKey) ||
+    detail.seasons.find(s => s.number === detail.continueEpisode?.season) ||
+    detail.seasons[0];
+  const next = detail.continueEpisode;
+  const allWatched = detail.completedEpisodes === detail.episodeCount && detail.episodeCount > 0;
+  const seasonAllWatched =
+    currentSeason.episodes.length > 0 && currentSeason.episodes.every(ep => ep.completed);
+
+  async function markSeries(completed: boolean, season?: number | null) {
+    if (!detail) return;
+    setBusyBatch(true);
+    try {
+      await api(`/api/series/${detail.id}/progress`, {
+        method: 'PUT',
+        body: JSON.stringify(season === undefined ? { completed } : { completed, season }),
+      });
+      await load();
+      onRefresh();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusyBatch(false);
+    }
+  }
+
+  return (
+    <article className="m3-detail-page">
+      <div className="m3-detail-hero">
+        <img
+          className="m3-detail-backdrop"
+          src={imageUrl(detail.imageMediaId, 'backdrop', detail.artworkVersion)}
+          alt=""
+        />
+        <div className="m3-detail-scrim" />
+
+        <div className="m3-detail-grid">
+          <div className="m3-detail-poster">
+            <img
+              src={imageUrl(detail.imageMediaId, 'poster', detail.artworkVersion)}
+              alt=""
+              onError={e => {
+                e.currentTarget.style.display = 'none';
+              }}
+            />
+          </div>
+
+          <div className="m3-detail-copy">
+            <span className="m3-eyebrow">TV SERIES{detail.year ? ' · ' + detail.year : ''}</span>
+            <h1>{detail.title}</h1>
+
+            <div className="m3-chip-row">
+              <span className="m3-pill-badge accent">
+                {detail.seasonCount} {detail.seasonCount === 1 ? 'Season' : 'Seasons'}
+              </span>
+              {seriesQualityLabel(detail) && <span className="m3-pill-badge glass">{seriesQualityLabel(detail)}</span>}
+              {detail.hdr && <span className="m3-pill-badge tertiary">{detail.hdr.toUpperCase()}</span>}
+              <span className="m3-meta-text">
+                {detail.completedEpisodes} of {detail.episodeCount} watched
+              </span>
+              {detail.genres?.map(g => (
+                <span className="m3-meta-pill" key={g}>
+                  {g}
+                </span>
+              ))}
+            </div>
+
+            {detail.overview && <p className="m3-detail-overview">{detail.overview}</p>}
+
+            <div className="m3-btn-row">
+              {next && (
+                <button className="m3-btn m3-btn-filled large" onClick={() => onPlay(next)}>
+                  <Play size={19} fill="currentColor" />
+                  <span>
+                    {next.position > 0 ? 'Resume' : 'Continue'} · S{next.season ?? '?'}E{next.episode ?? '?'}
+                    {next.position > 0 ? ` · ${duration(next.position)}` : ''}
+                  </span>
+                </button>
+              )}
+              <button
+                className="m3-btn m3-btn-tonal large"
+                onClick={() => onPlay({ ...detail.firstEpisode, position: 0, completed: false })}
+              >
+                <RotateCcw size={17} />
+                <span>Start from S{detail.firstEpisode.season ?? 1}E{detail.firstEpisode.episode ?? 1}</span>
+              </button>
+              <button
+                className="m3-btn m3-btn-outlined large"
+                disabled={busyBatch}
+                onClick={() => void markSeries(!allWatched)}
+              >
+                <CheckCheck size={18} />
+                <span>{allWatched ? 'Mark series unwatched' : 'Mark series watched'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Season Pill Tabs + Episode List */}
+      <section className="m3-card">
+        <div className="m3-season-bar">
+          <div className="m3-chip-row" role="tablist" aria-label="Seasons">
+            {detail.seasons.map(s => {
+              const selected = currentSeason.number === s.number;
+              return (
+                <button
+                  key={String(s.number)}
+                  role="tab"
+                  aria-selected={selected}
+                  className={`m3-chip ${selected ? 'is-selected' : ''}`}
+                  onClick={() => setSeasonKey(String(s.number))}
+                >
+                  {selected && <Check size={14} />}
+                  {s.title}
+                </button>
+              );
+            })}
+          </div>
+          <button
+            className="m3-btn m3-btn-text small"
+            disabled={busyBatch}
+            onClick={() => void markSeries(!seasonAllWatched, currentSeason.number)}
+          >
+            <CheckCheck size={16} />
+            {seasonAllWatched ? `Mark ${currentSeason.title} unwatched` : `Mark ${currentSeason.title} watched`}
+          </button>
+        </div>
+
+        <div className="m3-season-meta">
+          <img
+            src={imageUrl(currentSeason.imageMediaId || currentSeason.episodes[0].id, 'season', detail.artworkVersion)}
+            alt=""
+            onError={e => {
+              e.currentTarget.style.display = 'none';
+            }}
+          />
+          <div>
+            <h2>{currentSeason.title}</h2>
+            <p className="m3-muted">
+              {currentSeason.episodes.length} episodes · {currentSeason.episodes.filter(e => e.completed).length} watched
+            </p>
+          </div>
+        </div>
+
+        <div className="m3-episode-list">
+          {currentSeason.episodes.map(ep => {
+            const pct = ep.duration > 0 ? Math.min(100, Math.round((ep.position / ep.duration) * 100)) : 0;
+            return (
+              <div className="m3-episode-row" key={ep.id}>
+                <button className="m3-episode-thumb" onClick={() => onPlay(ep)} aria-label={`Play ${ep.title}`}>
+                  <img
+                    src={imageUrl(ep.id, 'still', ep.artworkVersion)}
+                    alt=""
+                    loading="lazy"
+                    onError={e => {
+                      e.currentTarget.style.display = 'none';
+                    }}
+                  />
+                  <span className="m3-play-fab small">
+                    <Play size={16} fill="currentColor" />
+                  </span>
+                  {ep.position > 0 && !ep.completed && (
+                    <div className="m3-progress-track">
+                      <div style={{ width: `${pct}%` }} />
+                    </div>
+                  )}
+                </button>
+
+                <div className="m3-episode-body" onClick={() => onSelectEpisode(ep)}>
+                  <div className="m3-episode-top">
+                    <span className="m3-episode-num">EPISODE {ep.episode ?? '—'}</span>
+                    <span className="m3-muted">{duration(ep.duration)}</span>
+                    {ep.completed ? (
+                      <span className="m3-badge is-watched">
+                        <Check size={12} /> Watched
+                      </span>
+                    ) : ep.position > 0 ? (
+                      <span className="m3-badge is-progress">Resume · {duration(ep.position)}</span>
+                    ) : null}
+                  </div>
+                  <strong>{ep.title}</strong>
+                  {ep.overview && <p>{ep.overview}</p>}
+                </div>
+
+                <div className="m3-episode-actions">
+                  <button className="m3-btn m3-btn-tonal small" onClick={() => onPlay(ep)}>
+                    <Play size={14} fill="currentColor" />
+                    {ep.position > 0 && !ep.completed ? 'Resume' : 'Play'}
+                  </button>
+                  <button className="m3-icon-btn" onClick={() => onSelectEpisode(ep)} aria-label={`Details for ${ep.title}`}>
+                    <Info size={17} />
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        <MetadataAttribution sources={detail.metadataSources} />
+      </section>
+    </article>
+  );
+}
+
+function MetadataAttribution({ sources }: { sources: Media['metadataSources'] }) {
+  if (!sources?.length) return null;
+  return (
+    <p className="m3-credit">
+      Metadata from{' '}
+      {sources.map((s, i) => (
+        <span key={s.url}>
+          {i > 0 ? ' · ' : ''}
+          <a href={s.url} target="_blank" rel="noreferrer">
+            {s.name}
+            {s.name === 'TVmaze' ? ' (CC BY-SA)' : ''}
+          </a>
+        </span>
+      ))}
+    </p>
+  );
 }

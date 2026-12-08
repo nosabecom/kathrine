@@ -1,5 +1,44 @@
 import { MD3DarkTheme } from 'react-native-paper';
 import { Platform } from 'react-native';
-const phoneColors={primary:'#D0BCFF',onPrimary:'#381E72',primaryContainer:'#4F378B',onPrimaryContainer:'#EADDFF',secondary:'#CCC2DC',secondaryContainer:'#4A4458',onSecondaryContainer:'#E8DEF8',tertiary:'#EFB8C8',background:'#141218',surface:'#141218',surfaceVariant:'#49454F',onSurface:'#E6E0E9',onSurfaceVariant:'#CAC4D0',outline:'#938F99',outlineVariant:'#49454F'};
-const tvColors={primary:'#DBE9FF',onPrimary:'#14223A',primaryContainer:'#273B58',onPrimaryContainer:'#E0ECFF',secondary:'#BCC9DC',secondaryContainer:'#263244',onSecondaryContainer:'#E0E8F5',tertiary:'#E9CDA5',background:'#0C1017',surface:'#131A24',surfaceVariant:'#25303E',onSurface:'#F3F5F9',onSurfaceVariant:'#B4BECD',outline:'#778497',outlineVariant:'#334053',elevation:{level0:'transparent',level1:'#151D28',level2:'#1A2432',level3:'#202D3F',level4:'#243246',level5:'#28384E'}};
-export const theme={...MD3DarkTheme,roundness:Platform.isTV?2:4,colors:{...MD3DarkTheme.colors,...(Platform.isTV?tvColors:phoneColors)}};
+
+export const expressiveColors = {
+  primary: '#CFBCFF',
+  onPrimary: '#291363',
+  primaryContainer: '#493496',
+  onPrimaryContainer: '#ECE4FF',
+  secondary: '#CAC2DF',
+  onSecondary: '#322C44',
+  secondaryContainer: '#3A3450',
+  onSecondaryContainer: '#E9E2FF',
+  tertiary: '#FFB59D',
+  onTertiary: '#4E1907',
+  tertiaryContainer: '#6D2C16',
+  onTertiaryContainer: '#FFDBD0',
+  background: '#0E0E14',
+  surface: '#13131B',
+  surfaceVariant: '#29293A',
+  onSurface: '#F2EFFA',
+  onSurfaceVariant: '#BDBCD0',
+  outline: '#8B899F',
+  outlineVariant: '#3C3B50',
+  error: '#FFB4AB',
+  errorContainer: '#5C161B',
+  onErrorContainer: '#FFDAD6',
+  elevation: {
+    level0: 'transparent',
+    level1: '#181822',
+    level2: '#1F1F2D',
+    level3: '#29293A',
+    level4: '#343449',
+    level5: '#3E3E57',
+  },
+};
+
+export const theme = {
+  ...MD3DarkTheme,
+  roundness: Platform.isTV ? 5 : 6,
+  colors: {
+    ...MD3DarkTheme.colors,
+    ...expressiveColors,
+  },
+};
