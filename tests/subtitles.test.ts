@@ -23,30 +23,47 @@ test('subtitle matching rejects wrong titles, episodes, frame rates, releases an
   assert.equal(rankRelease(fileName,'Example.S02E07.1080p.MAX.WEB-DL.x265-GROUP'),0);
   assert.equal(rankRelease('Margin.Call.2011.1080p.BluRay-GROUP','Inception.2010.1080p.BluRay-GROUP'),0);
   assert.equal(rankRelease('Margin.Call.2011.1080p.BluRay-GROUP','Margin.Call.2024.1080p.BluRay-GROUP'),0);
+  assert.equal(rankRelease('Margin.Call.2011.1080p.BluRay.H264.AAC-RARBG.mp4','Margin.Call.2011.1080p.BluRay.x265-RARBG.en'),90);
+  assert.equal(rankRelease('Margin.Call.2011.1080p.BluRay.H264.AAC-RARBG.mp4','Margin.Call.2011.1080p.BluRay.H264.AAC-RARBG.en.sdh.srt'),100);
   assert.equal(selectCandidates(payload(),media,fileName).length,1);
   for(const change of [
     (p:any)=>p.results[0].name='Different Series',
     (p:any)=>p.subtitles[0].episode=7,
     (p:any)=>p.subtitles[0].release_name='Example.S02E07.1080p.MAX.WEB-DL.x265-GROUP',
     (p:any)=>p.subtitles[0].release_name='Different.Show.S02E05.1080p.MAX.WEB-DL.x265-GROUP',
+    (p:any)=>p.subtitles[0].release_name='Example.S02E05.1080p.MAX.WEB-DL.x265-GROUP.Commentary',
     (p:any)=>p.subtitles[0].fps='25',
     (p:any)=>p.subtitles[0].fps='24',
     (p:any)=>p.subtitles[0].url='https://evil.example/subtitle/test',
     (p:any)=>p.subtitles[0].language='FA',
   ]){const p=payload();change(p);assert.deepEqual(selectCandidates(p,media,fileName),[]);}
-  for(const url of ['http://dl.subdl.com/subtitle/test','https://dl.subdl.com.evil.example/subtitle/test','https://user@dl.subdl.com/subtitle/test','https://dl.subdl.com:444/subtitle/test','/subtitle/test?api_key=leak&redirect=evil','/subtitle/../secret','https://127.0.0.1/subtitle/test'])assert.throws(()=>subtitleDownloadUrl(url));
+  for(const url of ['http://dl.subdl.com/subtitle/test','https://dl.subdl.com.evil.example/subtitle/test','https://user@dl.subdl.com/subtitle/test','https://dl.subdl.com:444/subtitle/test','/subtitle/test?api_key=leak&redirect=evil','/subtitle/../secret','https://127.0.0.1/subtitle/test','/subtitle/2382704-2404008.zip'])assert.throws(()=>subtitleDownloadUrl(url));
 });
-test('live-provider credential-bearing raw URLs are stripped before selection and download',async()=>{
+test('live-provider credential-bearing raw URLs are stripped before selection and download uses bearer auth without redirects',async()=>{
   const p=payload();p.subtitles[0].url='/subtitle/test/file?api_key=private-test-key';
   const provider=new SubdlProvider('private-test-key',async(input,options)=>{
+    assert.equal(options?.redirect,'error');
     if(String(input).includes('/search?'))return new Response(JSON.stringify(p));
     assert.equal(String(input),'https://dl.subdl.com/subtitle/test/file');
-    assert.equal((options?.headers as any).Authorization,undefined);
+    assert.equal((options?.headers as any).Authorization,'Bearer private-test-key');
     return new Response(srt);
   });
   const [candidate]=await provider.search(media,fileName);
   assert.doesNotMatch(JSON.stringify(candidate),/api_key|private-test-key/);
   assert.equal(await provider.download(candidate),srt);
+});
+test('language-suffixed release names match while un-unpacked zip archives are skipped',()=>{
+  const movie:Media={...media,id:'margin-call',title:'Margin Call',sortTitle:'Margin Call',series:undefined,season:undefined,episode:undefined,year:2011,container:'mp4',streams:[{index:0,type:'video',codec:'h264',frameRate:23.976}]};
+  const movieFile='Margin.Call.2011.1080p.BluRay.H264.AAC-RARBG.mp4';
+  const response={
+    status:true,
+    results:[{name:'Margin Call',type:'movie',year:2011}],
+    subtitles:[
+      {release_name:'Margin.Call.2011.1080p.BluRay.H264.AAC-RARBG',url:'/subtitle/2382704-2404008.zip?api_key=private',subtitlePage:'/s/info/VAmWQxuhQA',language:'EN',unpack_files:[]},
+      {release_name:'Margin.Call.2011.1080p.BluRay.x265-RARBG.en',url:'/subtitle/3507789-8430267.zip?api_key=private',subtitlePage:'/s/info/MBrq7mVLIM',language:'EN',unpack_files:[{name:'Margin.Call.2011.1080p.BluRay.x265-RARBG.en.srt',release_name:'Margin.Call.2011.1080p.BluRay.x265-RARBG.en',language:'EN',url:'/subtitle/MBrq7mVLIM/aF1aX09Y0j?api_key=private'}]},
+    ],
+  };
+  assert.deepEqual(selectCandidates(response,movie,movieFile).map(x=>x.url),['https://dl.subdl.com/subtitle/MBrq7mVLIM/aF1aX09Y0j']);
 });
 test('season packs require the exact individual episode while using the pack release match',()=>{
   const p:any=payload();p.subtitles=[{release_name:'Example.S02.2160p.MAX.WEB-DL.x265-GROUP',full_season:true,language:'EN',season:2,unpack_files:[{name:'Example.S02E05.srt',season:2,episode:5,language:'EN',url:'/subtitle/pack/episode5'},{name:'Example.S02E07.srt',season:2,episode:7,language:'EN',url:'/subtitle/pack/episode7'}]}];
@@ -68,7 +85,7 @@ test('provider bounds responses, preserves secret headers, refuses redirects and
   const provider=new SubdlProvider('private-test-key',async(input,options)=>{
     calls++;assert.equal(options?.redirect,'error');
     if(calls===1){assert.equal((options?.headers as any).Authorization,'Bearer private-test-key');assert.doesNotMatch(String(input),/private-test-key/);return new Response(JSON.stringify(payload()));}
-    assert.equal((options?.headers as any).Authorization,undefined);return new Response(srt);
+    assert.equal((options?.headers as any).Authorization,'Bearer private-test-key');assert.doesNotMatch(String(input),/private-test-key/);return new Response(srt);
   });
   const [candidate]=await provider.search(media,fileName);assert.equal(await provider.download(candidate),srt);
   const limited=new SubdlProvider('private-test-key',async()=>new Response('private-test-key',{status:429,headers:{'retry-after':'120'}}));

@@ -18,7 +18,7 @@ export async function boundedText(response:Response,limit=subtitleLimit) {
   try{return new TextDecoder('utf-8',{fatal:true}).decode(bytes);}catch{return new TextDecoder('windows-1252').decode(bytes);}
 }
 const normalized=(value:string)=>value.toLowerCase().replace(/[^a-z0-9]+/g,'');
-const stem=(value:string)=>basename(value).replace(/\.(mkv|mp4|srt|vtt|zip)$/i,'');
+const stem=(value:string)=>basename(value).replace(/\.(mkv|mp4|srt|vtt|zip)$/i,'').replace(/(?:\.(?:en|eng|english|sdh|hi|cc))+$/i,'');
 function releaseHints(value:string) {
   const lower=value.toLowerCase();
   const group=/-([a-z0-9]+)(?:\[[^\]]*\])?$/i.exec(stem(value))?.[1]?.toLowerCase();
@@ -46,10 +46,10 @@ export function rankRelease(file:string,release:string) {
 }
 export function subtitleDownloadUrl(input:string) {
   const url=new URL(input,'https://dl.subdl.com');
-  // Search responses append the account key even to public raw-file URLs.
-  // Discard it before validation, storage or download; never forward it to the CDN.
+  // Search responses append the account key to raw-file URLs.
+  // Discard it before validation or storage so credentials never enter URLs, logs or the database.
   url.searchParams.delete('api_key');
-  if(url.protocol!=='https:'||url.hostname!=='dl.subdl.com'||url.port||url.username||url.password||url.search||url.hash||!/^\/subtitle\/[a-zA-Z0-9_.-]+(?:\/[a-zA-Z0-9_.-]+)?$/.test(url.pathname))throw new SubtitleProviderError('invalid');
+  if(url.protocol!=='https:'||url.hostname!=='dl.subdl.com'||url.port||url.username||url.password||url.search||url.hash||/\.(?:zip|rar|7z)$/i.test(url.pathname)||!/^\/subtitle\/[a-zA-Z0-9_.-]+(?:\/[a-zA-Z0-9_.-]+)?$/.test(url.pathname))throw new SubtitleProviderError('invalid');
   return url.href;
 }
 export function selectCandidates(payload:unknown,media:Media,file:string):SubtitleCandidate[] {
@@ -67,7 +67,7 @@ export function selectCandidates(payload:unknown,media:Media,file:string):Subtit
     for(const item of files.slice(0,100)) {
       if(String(item.language||entry.language||'').toLowerCase()!=='en'&&String(item.language||entry.language||'').toLowerCase()!=='english')continue;
       const release=String(item.release_name||item.name||'');
-      if(!release||!item.url||/\bforced\b/i.test(release))continue;
+      if(!release||!item.url||/\b(?:forced|commentary)\b/i.test(release))continue;
       if(media.series) {
         if(media.season===undefined||media.episode===undefined||Number(item.season??entry.season)!==media.season||Number(item.episode??entry.episode)!==media.episode)continue;
         const markers=[...`${release} ${item.name||''}`.matchAll(/s(\d{1,2})e(\d{1,3})/gi)];
@@ -85,9 +85,9 @@ export function selectCandidates(payload:unknown,media:Media,file:string):Subtit
 }
 export class SubdlProvider {
   constructor(private key:string,private fetcher:typeof fetch=fetch) {}
-  private async request(url:string,authenticated:boolean,signal?:AbortSignal) {
+  private async request(url:string,accept:'application/json'|'text/plain',signal?:AbortSignal) {
     let response:Response;
-    try{response=await this.fetcher(url,{headers:{Accept:authenticated?'application/json':'text/plain',...(authenticated?{Authorization:`Bearer ${this.key}`}:{})},redirect:'error',signal:AbortSignal.any([AbortSignal.timeout(20_000),...(signal?[signal]:[])])});}
+    try{response=await this.fetcher(url,{headers:{Accept:accept,Authorization:`Bearer ${this.key}`},redirect:'error',signal:AbortSignal.any([AbortSignal.timeout(20_000),...(signal?[signal]:[])])});}
     catch{throw new SubtitleProviderError('unavailable');}
     if(!response.ok){await response.body?.cancel();if(response.status===401||response.status===403)throw new SubtitleProviderError('credentials');if(response.status===429)throw new SubtitleProviderError('quota',Math.min(86400,Math.max(60,Number(response.headers.get('retry-after'))||3600)));throw new SubtitleProviderError('unavailable');}
     return boundedText(response);
@@ -95,8 +95,8 @@ export class SubdlProvider {
   async search(media:Media,file:string,signal?:AbortSignal) {
     const params=new URLSearchParams({film_name:media.series||media.title,file_name:basename(file),type:media.series?'tv':'movie',languages:'en',unpack:'1',releases:'1',subs_per_page:'30'});
     if(media.series){params.set('season',String(media.season));params.set('episode',String(media.episode));}else if(media.year)params.set('year',String(media.year));
-    let data:unknown;try{data=JSON.parse(await this.request('https://api.subdl.com/api/v2/subtitles/search?'+params,true,signal));}catch(e){if(e instanceof SubtitleProviderError)throw e;throw new SubtitleProviderError('invalid');}
+    let data:unknown;try{data=JSON.parse(await this.request('https://api.subdl.com/api/v2/subtitles/search?'+params,'application/json',signal));}catch(e){if(e instanceof SubtitleProviderError)throw e;throw new SubtitleProviderError('invalid');}
     return selectCandidates(data,media,file);
   }
-  download(candidate:SubtitleCandidate,signal?:AbortSignal) {return this.request(subtitleDownloadUrl(candidate.url),false,signal);}
+  download(candidate:SubtitleCandidate,signal?:AbortSignal) {return this.request(subtitleDownloadUrl(candidate.url),'text/plain',signal);}
 }
